@@ -170,6 +170,8 @@ export interface SessionResult {
   premature: number;
   weaponScores: Partial<Record<WeaponId, number>>;
   weaponKills: Partial<Record<WeaponId, number>>;
+  weaponShots: Partial<Record<WeaponId, number>>;
+  weaponHits: Partial<Record<WeaponId, number>>;
   primaryWeapon: WeaponId;
   startWeapon: WeaponId;
   skinId: string;

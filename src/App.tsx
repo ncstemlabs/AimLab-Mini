@@ -111,7 +111,14 @@ export default function App() {
         for (const wid of WEAPON_ORDER) {
           const ws = raw.weaponScores[wid] ?? 0;
           if (ws > 0 && (!weaponsRec[wid] || ws > weaponsRec[wid].score)) {
-            weaponsRec[wid] = { score: ws, kills: raw.weaponKills[wid] ?? 0, accuracy: raw.accuracy, date: now };
+            const wShots = raw.weaponShots?.[wid] ?? 0;
+            const wHits = raw.weaponHits?.[wid] ?? 0;
+            weaponsRec[wid] = {
+              score: ws,
+              kills: raw.weaponKills[wid] ?? 0,
+              accuracy: wShots > 0 ? wHits / wShots : raw.accuracy,
+              date: now,
+            };
           }
         }
       }
@@ -128,7 +135,7 @@ export default function App() {
         completed,
         date: now,
       };
-      const history = [...p.history, entry].slice(-80);
+      const history = [...p.history, entry].slice(-60);
 
       const updated: Profile = {
         ...p,

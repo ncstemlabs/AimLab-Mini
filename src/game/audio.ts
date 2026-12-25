@@ -408,9 +408,10 @@ class AudioEngine {
     if (!this.ctx) return;
     const t = this.now;
     const base = head ? 2100 : 1450;
-    this.tone(t, 'triangle', base, base * 0.82, 0.05, head ? 0.19 : 0.15, this.uiBus, 0.001);
-    if (head) this.tone(t + 0.018, 'sine', 2950, 2400, 0.06, 0.12, this.uiBus, 0.001);
-    if (kill) this.tone(t + 0.03, 'sine', head ? 3600 : 2300, head ? 2900 : 1800, 0.09, 0.1, this.uiBus, 0.001);
+    // confirmation ticks live on the weapons/feedback bus so that slider controls them
+    this.tone(t, 'triangle', base, base * 0.82, 0.05, head ? 0.19 : 0.15, this.weaponsBus, 0.001);
+    if (head) this.tone(t + 0.018, 'sine', 2950, 2400, 0.06, 0.12, this.weaponsBus, 0.001);
+    if (kill) this.tone(t + 0.03, 'sine', head ? 3600 : 2300, head ? 2900 : 1800, 0.09, 0.1, this.weaponsBus, 0.001);
   }
 
   destroy(kind: 'target' | 'core' | 'bot'): void {

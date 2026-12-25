@@ -145,6 +145,8 @@ interface SessionStats {
   bestReaction: number | null;
   weaponScores: Partial<Record<WeaponId, number>>;
   weaponKills: Partial<Record<WeaponId, number>>;
+  weaponShots: Partial<Record<WeaponId, number>>;
+  weaponHits: Partial<Record<WeaponId, number>>;
 }
 
 function emptyStats(): SessionStats {
@@ -162,6 +164,8 @@ function emptyStats(): SessionStats {
     bestReaction: null,
     weaponScores: {},
     weaponKills: {},
+    weaponShots: {},
+    weaponHits: {},
   };
 }
 
@@ -535,6 +539,8 @@ export class GameEngine {
 
   private onPointerLockChange = (): void => {
     const locked = document.pointerLockElement === this.canvas;
+    // ignore duplicate events, e.g. a late unlock from the old session that lands after Retry re-locked
+    if (locked === this.locked) return;
     this.locked = locked;
     if (locked) {
       if (this.phase === 'awaiting') {
@@ -762,6 +768,11 @@ export class GameEngine {
       return;
     }
     this.phase = 'playing';
+    if (this.reloading.active) {
+      // reload audio was cut on pause; replay the remaining foley at the remaining duration
+      const remaining = Math.max(0.05, this.reloading.duration - (this.clock - this.reloading.start));
+      audio.startReload(WEAPONS[this.reloading.weapon].id as GunKind, remaining / this.reloading.duration);
+    }
     this.hudFx.setActive(true);
     this.emitPhase();
     this.emitHud(true);
@@ -803,6 +814,16 @@ export class GameEngine {
       const v = stats.weaponKills[wid] ?? 0;
       if (v > 0) weaponKills[wid] = v;
     });
+    const weaponShots: Partial<Record<WeaponId, number>> = {};
+    (Object.keys(stats.weaponShots) as WeaponId[]).forEach((wid) => {
+      const v = stats.weaponShots[wid] ?? 0;
+      if (v > 0) weaponShots[wid] = v;
+    });
+    const weaponHits: Partial<Record<WeaponId, number>> = {};
+    (Object.keys(stats.weaponHits) as WeaponId[]).forEach((wid) => {
+      const v = stats.weaponHits[wid] ?? 0;
+      if (v > 0) weaponHits[wid] = v;
+    });
 
     const result: SessionResult = {
       mode: cfg.mode,
@@ -827,6 +848,8 @@ export class GameEngine {
       premature: stats.premature,
       weaponScores,
       weaponKills,
+      weaponShots,
+      weaponHits,
       primaryWeapon,
       startWeapon: cfg.weapon,
       skinId: cfg.skins[primaryWeapon] ?? 'standard',
@@ -1325,6 +1348,7 @@ export class GameEngine {
     this.nextFireAt = this.clock + Math.max(w.fireInterval, w.cycleTime);
     this.ammo[this.currentWeapon] -= 1;
     this.stats.shots += 1;
+    this.stats.weaponShots[this.currentWeapon] = (this.stats.weaponShots[this.currentWeapon] ?? 0) + 1;
 
     const model = this.models[this.currentWeapon];
     model.flash.visible = true;
@@ -1561,6 +1585,7 @@ export class GameEngine {
     const mode = this.config!.mode;
     this.stats.hits += 1;
     if (head) this.stats.headHits += 1;
+    this.stats.weaponHits[this.currentWeapon] = (this.stats.weaponHits[this.currentWeapon] ?? 0) + 1;
 
     if (mode === 'tracking') {
       const w = WEAPONS[this.currentWeapon];
@@ -1569,6 +1594,7 @@ export class GameEngine {
       this.bumpCombo();
       this.ensureProjectionFresh();
       this.hudFx.hitmarker(head ? 'head' : 'body');
+      if (this.settings.hitSounds) audio.hitmarker(head, false);
       if (this.settings.damageNumbers) this.hudFx.popNumber(String(Math.round(dmg)), point, this.camera, head ? 'head' : 'dmg');
       this.fx.spawnBurst(point, head ? 0xffb057 : 0xff9a52, head ? 6 : 4, 2.8, 0.042, 0.3, { up: 0.2, grav: 2, jitter: 0.04 });
       t.hp -= dmg;
@@ -1579,6 +1605,7 @@ export class GameEngine {
         this.bumpCombo();
         audio.destroy('target');
         this.hudFx.hitmarker(head ? 'headkill' : 'kill');
+        if (this.settings.hitSounds) audio.hitmarker(head, true);
         this.fx.spawnRing(t.pos, 0xffa25e, t.radius * 1.4, t.radius * 6.5, 0.36);
         this.fx.spawnBurst(t.pos, 0xff8a3d, 22, 6, 0.08, 0.6, { up: 0.4 });
         this.fx.spawnBurst(t.pos, 0xffffff, 8, 4.5, 0.05, 0.36, { up: 0.4 });
@@ -1624,6 +1651,7 @@ export class GameEngine {
     this.fx.spawnRing(t.pos, head ? 0xffb057 : color, t.radius * 1.3, t.radius * 6, 0.34);
     audio.destroy(head ? 'core' : 'target');
     this.hudFx.hitmarker(head ? 'headkill' : 'kill');
+    if (this.settings.hitSounds) audio.hitmarker(head, true);
     if (this.settings.damageNumbers) this.hudFx.popNumber(`+${Math.round(gained)}`, point, this.camera, head ? 'core' : 'score');
 
     const entryDir = t.dir;
@@ -1647,12 +1675,14 @@ export class GameEngine {
     const w = WEAPONS[this.currentWeapon];
     this.stats.hits += 1;
     if (head) this.stats.headHits += 1;
+    this.stats.weaponHits[this.currentWeapon] = (this.stats.weaponHits[this.currentWeapon] ?? 0) + 1;
     const dmg = w.damage * (head ? w.headMult : 1);
     b.hp -= dmg;
     b.hitFlash = 0.09;
 
     this.ensureProjectionFresh();
     this.hudFx.hitmarker(head ? 'head' : 'body');
+    if (this.settings.hitSounds) audio.hitmarker(head, false);
     if (this.settings.damageNumbers) this.hudFx.popNumber(String(Math.round(dmg)), point, this.camera, head ? 'head' : 'dmg');
     this.fx.spawnBurst(point, head ? 0xffb057 : 0xbfd8ff, head ? 8 : 5, 3.4, 0.045, 0.34, { up: 0.2, grav: 5, jitter: 0.05 });
 
@@ -1668,6 +1698,7 @@ export class GameEngine {
       this.stats.weaponKills[this.currentWeapon] = (this.stats.weaponKills[this.currentWeapon] ?? 0) + 1;
       audio.destroy('bot');
       this.hudFx.hitmarker(head ? 'headkill' : 'kill');
+      if (this.settings.hitSounds) audio.hitmarker(head, true);
       if (this.settings.damageNumbers) this.hudFx.popNumber(`+${Math.round(gained)}`, point, this.camera, 'score');
       const center = this.tmpBurst.set(b.pos.x, b.pos.y + 1.25, b.pos.z);
       this.fx.spawnRing(center, 0xff8a5a, 0.5, 5.4, 0.38);

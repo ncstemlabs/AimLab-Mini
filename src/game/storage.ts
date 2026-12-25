@@ -1,5 +1,5 @@
-import { DEFAULT_CUSTOM, DEFAULT_SETTINGS, defaultProfile, getSkin, isSkinUnlocked, levelInfo } from './config';
-import type { Profile } from './types';
+import { DEFAULT_CUSTOM, DEFAULT_SETTINGS, DIFFICULTIES, MODES, WEAPONS, defaultProfile, getSkin, isSkinUnlocked, levelInfo } from './config';
+import type { DifficultyId, ModeId, ModeRecord, Profile, WeaponId, WeaponRecord } from './types';
 
 const STORAGE_KEY = 'deadshot.profile.v1';
 
@@ -92,25 +92,58 @@ export function sanitizeProfile(raw: unknown): Profile {
     base.stats.completedSessions = Math.max(0, Math.floor(num(st.completedSessions, 0, 0, 1e9)));
   }
 
-  // records + history are trusted only in shape-safe form
+  // records + history: every field is validated or replaced with a safe default
+  const validWeapon = (v: unknown): v is WeaponId => typeof v === 'string' && v in WEAPONS;
+  const validDifficulty = (v: unknown): v is DifficultyId => typeof v === 'string' && (v === 'custom' || v in DIFFICULTIES);
+
   if (isObj(raw.records)) {
     if (isObj(raw.records.modes)) {
       for (const [k, v] of Object.entries(raw.records.modes)) {
-        if (k in base.records.modes && isObj(v) && typeof v.score === 'number' && v.score > 0) {
-          base.records.modes[k as keyof typeof base.records.modes] = v as never;
-        }
+        if (!(k in base.records.modes) || !isObj(v)) continue;
+        if (typeof v.score !== 'number' || !Number.isFinite(v.score) || v.score <= 0) continue;
+        const fallback = base.records.modes[k as ModeId];
+        const rec: ModeRecord = {
+          score: Math.round(v.score),
+          accuracy: num(v.accuracy, 0, 0, 1),
+          headshotPct: num(v.headshotPct, 0, 0, 1),
+          kills: Math.round(num(v.kills, 0, 0, 1e9)),
+          weapon: validWeapon(v.weapon) ? v.weapon : fallback?.weapon ?? base.selected.weapon,
+          difficulty: validDifficulty(v.difficulty) ? v.difficulty : fallback?.difficulty ?? 'normal',
+          date: num(v.date, Date.now(), 0, 8.64e15),
+        };
+        base.records.modes[k as ModeId] = rec;
       }
     }
     if (isObj(raw.records.weapons)) {
       for (const [k, v] of Object.entries(raw.records.weapons)) {
-        if (k in base.records.weapons && isObj(v) && typeof v.score === 'number' && v.score > 0) {
-          base.records.weapons[k as keyof typeof base.records.weapons] = v as never;
-        }
+        if (!(k in base.records.weapons) || !isObj(v)) continue;
+        if (typeof v.score !== 'number' || !Number.isFinite(v.score) || v.score <= 0) continue;
+        const rec: WeaponRecord = {
+          score: Math.round(v.score),
+          kills: Math.round(num(v.kills, 0, 0, 1e9)),
+          accuracy: num(v.accuracy, 0, 0, 1),
+          date: num(v.date, Date.now(), 0, 8.64e15),
+        };
+        base.records.weapons[k as WeaponId] = rec;
       }
     }
   }
   if (Array.isArray(raw.history)) {
-    base.history = raw.history.filter((h) => isObj(h) && typeof h.score === 'number' && typeof h.mode === 'string').slice(-60) as never;
+    base.history = raw.history
+      .filter((h): h is Record<string, unknown> => isObj(h) && typeof h.mode === 'string' && h.mode in MODES)
+      .map((h) => ({
+        mode: h.mode as ModeId,
+        weapon: validWeapon(h.weapon) ? h.weapon : base.selected.weapon,
+        difficulty: validDifficulty(h.difficulty) ? h.difficulty : ('normal' as DifficultyId),
+        score: Math.round(num(h.score, 0, 0, 1e12)),
+        accuracy: num(h.accuracy, 0, 0, 1),
+        headshotPct: num(h.headshotPct, 0, 0, 1),
+        kills: Math.round(num(h.kills, 0, 0, 1e9)),
+        timePlayed: num(h.timePlayed, 0, 0, 1e6),
+        completed: typeof h.completed === 'boolean' ? h.completed : false,
+        date: num(h.date, 0, 0, 8.64e15),
+      }))
+      .slice(-60);
   }
 
   return base;
