@@ -1,0 +1,2524 @@
+import * as THREE from 'three';
+import {
+  MODES,
+  WEAPONS,
+  clamp,
+  easeInOutQuad,
+  easeOutCubic,
+  getSkin,
+  lerp,
+  rand,
+} from './config';
+import type {
+  CrosshairSettings,
+  EnginePhase,
+  HudState,
+  ModeId,
+  SessionConfig,
+  SessionResult,
+  Settings,
+  WeaponId,
+} from './types';
+import { ARENA, buildArena, type ArenaHandle } from './arena';
+import { applySkinToModel, animateReload, buildAllWeaponModels, type WeaponModel } from './weaponModels';
+import { WorldFX } from './fx';
+import {
+  TARGET_COLORS,
+  createBotVisual,
+  createTargetVisual,
+  type BotVariant,
+  type BotVisual,
+  type TargetVisual,
+  type TargetVisualKind,
+} from './targets';
+import { audio, type GunKind } from './audio';
+import { HudFX } from './hudfx';
+
+const EYE = 1.7;
+const SPAWN_POINT = new THREE.Vector3(0, 0, 7.5);
+const SPAWN_EYE = new THREE.Vector3(0, EYE, 7.5);
+const BOUNDS = { xMin: -18, xMax: 18, zMin: -5.2, zMax: 11.5 };
+const BASE_SENS = 0.0022;
+
+const TRACERS: Record<WeaponId, { color: number; radius: number; life: number }> = {
+  phantom: { color: 0x9fd0ff, radius: 0.009, life: 0.055 },
+  vandal: { color: 0xffd9a8, radius: 0.011, life: 0.07 },
+  sheriff: { color: 0xffb066, radius: 0.014, life: 0.08 },
+  spectre: { color: 0xa8e4ff, radius: 0.007, life: 0.045 },
+  marshal: { color: 0xfff1d6, radius: 0.019, life: 0.11 },
+};
+
+export interface EngineCallbacks {
+  onPhase(phase: EnginePhase): void;
+  onHud(hud: HudState): void;
+  onEnd(result: SessionResult): void;
+  onLockError(message: string): void;
+}
+
+interface TrackingMotion {
+  pattern: 'horizontal' | 'vertical' | 'circle' | 'diagonal' | 'figure8' | 'evasive';
+  phaseT: number;
+  center: THREE.Vector3;
+  ax: number;
+  ay: number;
+  az: number;
+  freqBase: number;
+  dirSign: number;
+  nextFlipAt: number;
+  flipChance: number;
+  nextSwitchAt: number;
+  vx: number;
+  vy: number;
+  tgtX: number;
+  tgtY: number;
+  nextRetarget: number;
+}
+
+interface SphereTarget {
+  id: number;
+  kind: TargetVisualKind;
+  pos: THREE.Vector3;
+  radius: number;
+  coreRatio: number;
+  visual: TargetVisual;
+  alive: boolean;
+  spawnTime: number;
+  bornAt: number;
+  hp: number;
+  maxHp: number;
+  hasExpiry: boolean;
+  expireAt: number;
+  lifetime: number;
+  entryAngle: number;
+  dir: THREE.Vector3 | null;
+  motion: TrackingMotion | null;
+  seed: number;
+}
+
+interface BotEntity {
+  id: number;
+  variant: BotVariant;
+  accent: number;
+  pos: THREE.Vector3;
+  visual: BotVisual;
+  hp: number;
+  maxHp: number;
+  headR: number;
+  spawnTime: number;
+  bornAt: number;
+  yaw: number;
+  strafeDir: number;
+  speed: number;
+  turnInterval: number;
+  nextTurnAt: number;
+  nextJumpAt: number;
+  tgtX: number;
+  tgtZ: number;
+  vy: number;
+  jumping: boolean;
+  walkT: number;
+  seed: number;
+  hitFlash: number;
+  dead: boolean;
+}
+
+interface RayHit {
+  kind: 'sphere' | 'bot' | 'world';
+  target: SphereTarget | null;
+  bot: BotEntity | null;
+  part: 'head' | 'body';
+  t: number;
+  point: THREE.Vector3;
+}
+
+interface SessionStats {
+  score: number;
+  shots: number;
+  hits: number;
+  headHits: number;
+  kills: number;
+  combo: number;
+  bestCombo: number;
+  expired: number;
+  premature: number;
+  reactionSamples: number[];
+  bestReaction: number | null;
+  weaponScores: Partial<Record<WeaponId, number>>;
+  weaponKills: Partial<Record<WeaponId, number>>;
+}
+
+function emptyStats(): SessionStats {
+  return {
+    score: 0,
+    shots: 0,
+    hits: 0,
+    headHits: 0,
+    kills: 0,
+    combo: 0,
+    bestCombo: 0,
+    expired: 0,
+    premature: 0,
+    reactionSamples: [],
+    bestReaction: null,
+    weaponScores: {},
+    weaponKills: {},
+  };
+}
+
+function emptyRayHit(): RayHit {
+  return { kind: 'world', target: null, bot: null, part: 'body', t: 0, point: new THREE.Vector3() };
+}
+
+export class GameEngine {
+  readonly canvas: HTMLCanvasElement;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private arena: ArenaHandle;
+  private fx: WorldFX;
+  private hudFx: HudFX;
+  private weaponRoot: THREE.Group;
+  private models: Record<WeaponId, WeaponModel>;
+
+  private callbacks: EngineCallbacks | null = null;
+
+  private settings: Settings;
+  private skins: Record<WeaponId, string>;
+
+  // timing
+  private raf = 0;
+  private lastFrame = performance.now();
+  private clock = 0; // gameplay clock — freezes while paused
+  private time = 0; // ambient clock — always runs
+  private disposed = false;
+
+  // phases
+  phase: EnginePhase = 'menu';
+  private config: SessionConfig | null = null;
+  private elapsed = 0;
+  private countdownStep = 3;
+  private countdownT = 0;
+  private pausedFromCountdown = false;
+
+  // player
+  private player = {
+    pos: SPAWN_POINT.clone(),
+    vel: new THREE.Vector3(),
+    yaw: 0,
+    pitch: 0,
+    onGround: true,
+    bobT: 0,
+    bobY: 0,
+    bobX: 0,
+    landKick: 0,
+    strafeInput: 0,
+  };
+  private jumpQueued = false;
+
+  // weapon state
+  private currentWeapon: WeaponId = 'phantom';
+  private ammo: Record<WeaponId, number> = { phantom: 30, vandal: 10, sheriff: 6, spectre: 32, marshal: 5 };
+  private reloading = { active: false, weapon: 'phantom' as WeaponId, start: 0, duration: 0 };
+  private nextFireAt = 0;
+  private autoReloadAt = 0;
+  private lastEmptyClick = -10;
+  private adsT = 0;
+  private raiseT = 1;
+  private kick = 0;
+  private recPitch = 0;
+  private recYaw = 0;
+  private bloom = 0;
+  private shakeAmp = 0;
+  private swayX = 0;
+  private swayY = 0;
+  private flashUntil = 0;
+  private flashModel: WeaponModel | null = null;
+
+  // input
+  private keys = new Set<string>();
+  private firing = false;
+  private mouseRight = false;
+  private locked = false;
+  private lastUnlockAt = 0;
+  private lastLockFailAt = 0;
+  private lockInFlight = false;
+
+  // world entities
+  private targets: SphereTarget[] = [];
+  private bots: BotEntity[] = [];
+  private pendingBots: { at: number }[] = [];
+  private nextId = 1;
+  private stats: SessionStats = emptyStats();
+
+  // mode state
+  private reaction = { waiting: true, targetUp: false, nextAt: 0, adapt: 0, lastReaction: null as number | null, recent: [] as number[] };
+  private flick = { prevDir: null as THREE.Vector3 | null, nextAt: 0 };
+  private trackingNextAt = 0;
+  private lastTrackingPattern: TrackingMotion['pattern'] | null = null;
+
+  // hud
+  private lastHudEmit = 0;
+  private lastMissSound = -10;
+  private fps = 60;
+
+  // scratch
+  private rayHit: RayHit = emptyRayHit();
+  private tmpA = new THREE.Vector3();
+  private tmpB = new THREE.Vector3();
+  private tmpC = new THREE.Vector3();
+  private tmpD = new THREE.Vector3();
+  private tmpE = new THREE.Vector3();
+  private tmpF = new THREE.Vector3();
+  private tmpG = new THREE.Vector3();
+  private tmpBurst = new THREE.Vector3();
+
+  constructor(canvas: HTMLCanvasElement, fxContainer: HTMLElement, skins: Record<WeaponId, string>, settings: Settings) {
+    this.canvas = canvas;
+    this.skins = { ...skins };
+    this.settings = settings;
+
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', alpha: false });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x05070c);
+    this.scene.fog = new THREE.Fog(0x05070c, 40, 105);
+
+    this.camera = new THREE.PerspectiveCamera(settings.fov, window.innerWidth / window.innerHeight, 0.02, 170);
+    this.camera.rotation.order = 'YXZ';
+    this.scene.add(this.camera);
+
+    this.arena = buildArena(this.scene);
+    this.fx = new WorldFX(this.scene);
+    this.hudFx = new HudFX(fxContainer);
+    this.hudFx.applySettings(settings);
+
+    this.weaponRoot = new THREE.Group();
+    this.camera.add(this.weaponRoot);
+    this.models = buildAllWeaponModels(this.skins);
+    (Object.keys(this.models) as WeaponId[]).forEach((id) => {
+      const m = this.models[id];
+      m.group.visible = false;
+      this.weaponRoot.add(m.group);
+    });
+    this.currentWeapon = 'phantom';
+    this.applyWeaponVisibility();
+
+    this.bindEvents();
+    this.lastFrame = performance.now();
+    this.raf = requestAnimationFrame(this.frame);
+  }
+
+  /* ================================================================ */
+  /* Public API                                                        */
+  /* ================================================================ */
+
+  setCallbacks(cb: EngineCallbacks): void {
+    this.callbacks = cb;
+  }
+
+  updateSettings(settings: Settings): void {
+    this.settings = settings;
+    this.hudFx.applySettings(settings);
+  }
+
+  updateSkins(skins: Record<WeaponId, string>): void {
+    this.skins = { ...skins };
+    (Object.keys(this.models) as WeaponId[]).forEach((id) => applySkinToModel(this.models[id], id, this.skins[id] ?? 'standard'));
+  }
+
+  /** Begin a session; must be called from a user gesture so pointer lock is allowed. */
+  startSession(config: SessionConfig): void {
+    this.config = config;
+    this.settings = config.settings;
+    this.hudFx.applySettings(config.settings);
+    this.skins = { ...config.skins };
+    this.updateSkins(config.skins);
+    this.clearWorld();
+    this.resetSession();
+    this.phase = 'awaiting';
+    this.hudFx.setActive(false);
+    this.emitPhase();
+    this.emitHud(true);
+    if (this.locked) this.beginCountdown();
+    else this.requestLock();
+  }
+
+  /** Retry pointer lock (from Resume button / click-to-capture overlay). */
+  resume(): void {
+    if (this.phase === 'awaiting' || this.phase === 'paused') {
+      this.requestLock();
+    }
+  }
+
+  /** End the current session early and show results. */
+  endEarly(): void {
+    if (this.phase === 'playing' || this.phase === 'countdown' || this.phase === 'paused' || this.phase === 'awaiting') {
+      this.finishSession(false);
+    }
+  }
+
+  /** Abandon the session and return to the cinematic menu background. */
+  abortToMenu(): void {
+    this.clearWorld();
+    this.exitLock();
+    this.phase = 'menu';
+    this.hudFx.setActive(false);
+    this.firing = false;
+    this.mouseRight = false;
+    this.keys.clear();
+    this.applyWeaponVisibility(false);
+    this.emitPhase();
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.raf);
+    this.unbindEvents();
+    this.clearWorld();
+    this.hudFx.destroy();
+    this.renderer.dispose();
+  }
+
+  /** Lightweight snapshot for automated smoke tests. */
+  debugState() {
+    return {
+      phase: this.phase,
+      mode: this.config?.mode ?? null,
+      elapsed: this.elapsed,
+      timeLeft: this.config ? Math.max(0, this.config.duration - this.elapsed) : 0,
+      score: Math.round(this.stats.score),
+      kills: this.stats.kills,
+      shots: this.stats.shots,
+      hits: this.stats.hits,
+      targets: this.targets.length,
+      bots: this.bots.length,
+      ammo: this.ammo[this.currentWeapon],
+      weapon: this.currentWeapon,
+      reloading: this.reloading.active,
+      combo: this.stats.combo,
+      locked: this.locked,
+    };
+  }
+
+  /** Test hook: simulate a session ending now (used only by automated smoke tests). */
+  debugForceEnd(completed = true): void {
+    if (this.phase === 'playing' || this.phase === 'countdown' || this.phase === 'paused') this.finishSession(completed);
+  }
+
+  /* ================================================================ */
+  /* Pointer lock + events                                             */
+  /* ================================================================ */
+
+  private bindEvents(): void {
+    window.addEventListener('resize', this.onResize);
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onBlur);
+    document.addEventListener('mousemove', this.onMouseMove);
+    document.addEventListener('mousedown', this.onMouseDown);
+    document.addEventListener('mouseup', this.onMouseUp);
+    document.addEventListener('pointerlockchange', this.onPointerLockChange);
+    document.addEventListener('pointerlockerror', this.onPointerLockError);
+    window.addEventListener('wheel', this.onWheel, { passive: false });
+    window.addEventListener('contextmenu', this.onContextMenu);
+    document.addEventListener('visibilitychange', this.onVisibility);
+  }
+
+  private unbindEvents(): void {
+    window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onBlur);
+    document.removeEventListener('mousemove', this.onMouseMove);
+    document.removeEventListener('mousedown', this.onMouseDown);
+    document.removeEventListener('mouseup', this.onMouseUp);
+    document.removeEventListener('pointerlockchange', this.onPointerLockChange);
+    document.removeEventListener('pointerlockerror', this.onPointerLockError);
+    window.removeEventListener('wheel', this.onWheel);
+    window.removeEventListener('contextmenu', this.onContextMenu);
+    document.removeEventListener('visibilitychange', this.onVisibility);
+  }
+
+  private requestLock(): void {
+    if (this.locked) return;
+    if (this.lockInFlight) return;
+    const el = this.canvas as HTMLCanvasElement & { requestPointerLock?: (opts?: { unadjustedMovement?: boolean }) => Promise<void> | void };
+    if (typeof el.requestPointerLock !== 'function') {
+      this.lockFailed('Pointer lock is not supported in this browser. Use a desktop browser such as Chrome, Edge, Firefox or Safari.');
+      return;
+    }
+    this.lockInFlight = true;
+    const plain = () => {
+      try {
+        const r = el.requestPointerLock!();
+        if (r && typeof (r as Promise<void>).then === 'function') {
+          (r as Promise<void>)
+            .then(() => {
+              this.lockInFlight = false;
+            })
+            .catch(() => {
+              this.lockInFlight = false;
+              this.lockFailed('Mouse capture was blocked. Click again to capture the mouse.');
+            });
+        } else {
+          this.lockInFlight = false;
+        }
+      } catch {
+        this.lockInFlight = false;
+        this.lockFailed('Mouse capture was blocked. Click again to capture the mouse.');
+      }
+    };
+    try {
+      // raw mouse input (no OS acceleration) when supported — better for aim training
+      const r = el.requestPointerLock({ unadjustedMovement: true });
+      if (r && typeof (r as Promise<void>).then === 'function') {
+        (r as Promise<void>)
+          .then(() => {
+            this.lockInFlight = false;
+          })
+          .catch(() => {
+            // retry without the raw-input request
+            try {
+              const r2 = el.requestPointerLock!();
+              if (r2 && typeof (r2 as Promise<void>).then === 'function') {
+                (r2 as Promise<void>)
+                  .then(() => {
+                    this.lockInFlight = false;
+                  })
+                  .catch(() => {
+                    this.lockInFlight = false;
+                    this.lockFailed('Mouse capture was blocked. Click again to capture the mouse.');
+                  });
+              } else {
+                this.lockInFlight = false;
+              }
+            } catch {
+              this.lockInFlight = false;
+              this.lockFailed('Mouse capture was blocked. Click again to capture the mouse.');
+            }
+          });
+      } else {
+        // legacy API: success/failure arrives through pointerlockchange / pointerlockerror
+        window.setTimeout(() => {
+          this.lockInFlight = false;
+        }, 400);
+      }
+    } catch {
+      this.lockInFlight = false;
+      plain();
+    }
+  }
+
+  private lockFailed(message: string): void {
+    const now = performance.now();
+    if (now - this.lastLockFailAt < 250) return;
+    this.lastLockFailAt = now;
+    if (this.locked) return;
+    if (this.phase === 'awaiting' || this.phase === 'paused') {
+      this.callbacks?.onLockError(message);
+    }
+  }
+
+  private exitLock(): void {
+    try {
+      if (document.pointerLockElement === this.canvas) document.exitPointerLock();
+    } catch {
+      /* ignore */
+    }
+    this.locked = false;
+  }
+
+  private onPointerLockChange = (): void => {
+    const locked = document.pointerLockElement === this.canvas;
+    this.locked = locked;
+    if (locked) {
+      if (this.phase === 'awaiting') {
+        this.beginCountdown();
+      } else if (this.phase === 'paused') {
+        this.resumeFromPause();
+      }
+    } else {
+      this.lastUnlockAt = performance.now();
+      this.firing = false;
+      this.mouseRight = false;
+      if (this.phase === 'playing' || this.phase === 'countdown') {
+        this.pauseGame();
+      }
+    }
+  };
+
+  private onPointerLockError = (): void => {
+    this.lockInFlight = false;
+    this.lockFailed('Mouse capture was blocked. Click again to capture the mouse.');
+  };
+
+  private onResize = (): void => {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h, false);
+  };
+
+  private onVisibility = (): void => {
+    if (document.hidden && (this.phase === 'playing' || this.phase === 'countdown')) {
+      // browser usually drops pointer lock; if it did not, pause manually
+      this.exitLock();
+      this.pauseGame();
+    }
+  };
+
+  private onContextMenu = (e: MouseEvent): void => {
+    if (this.phase === 'playing' || this.phase === 'countdown' || this.phase === 'paused' || this.phase === 'awaiting') {
+      e.preventDefault();
+    }
+  };
+
+  private onBlur = (): void => {
+    this.keys.clear();
+    this.firing = false;
+    this.mouseRight = false;
+  };
+
+  private onKeyDown = (e: KeyboardEvent): void => {
+    if (this.phase !== 'playing' && this.phase !== 'countdown') return;
+    if (e.code === 'Space' || e.code === 'Tab') e.preventDefault();
+    if (e.repeat) return;
+    this.keys.add(e.code);
+    if (this.phase !== 'playing') {
+      // allow weapon switching during countdown for comfort, nothing else
+      const slot = this.slotFromCode(e.code);
+      if (slot) this.switchWeaponBySlot(slot);
+      return;
+    }
+    if (e.code === 'Space') {
+      this.jumpQueued = true;
+      return;
+    }
+    if (e.code === 'KeyR') {
+      this.startReload();
+      return;
+    }
+    const slot = this.slotFromCode(e.code);
+    if (slot) this.switchWeaponBySlot(slot);
+  };
+
+  private slotFromCode(code: string): number | null {
+    if (code.startsWith('Digit')) {
+      const n = Number(code.slice(5));
+      if (n >= 1 && n <= 5) return n;
+    }
+    if (code.startsWith('Numpad')) {
+      const n = Number(code.slice(6));
+      if (n >= 1 && n <= 5) return n;
+    }
+    return null;
+  }
+
+  private onKeyUp = (e: KeyboardEvent): void => {
+    this.keys.delete(e.code);
+  };
+
+  private onMouseMove = (e: MouseEvent): void => {
+    if (!this.locked) return;
+    if (this.phase !== 'playing' && this.phase !== 'countdown') return;
+    const w = WEAPONS[this.currentWeapon];
+    const mx = clamp(e.movementX || 0, -700, 700);
+    const my = clamp(e.movementY || 0, -700, 700);
+    const zoomFactor = lerp(1, w.adsZoom * this.settings.adsSensitivity, easeInOutQuad(this.adsT));
+    const sens = BASE_SENS * this.settings.sensitivity * zoomFactor;
+    this.player.yaw -= mx * sens;
+    this.player.pitch -= my * sens;
+    const lim = Math.PI / 2 - 0.02;
+    this.player.pitch = clamp(this.player.pitch, -lim, lim);
+    // weapon sway (visual only)
+    this.swayX = clamp(this.swayX - mx * 0.00024, -0.035, 0.035);
+    this.swayY = clamp(this.swayY + my * 0.00024, -0.03, 0.03);
+  };
+
+  private onMouseDown = (e: MouseEvent): void => {
+    if (!this.locked) return;
+    if (this.phase !== 'playing' && this.phase !== 'countdown') return;
+    if (e.button === 0) {
+      if (this.phase === 'playing') {
+        this.firing = true;
+        const w = WEAPONS[this.currentWeapon];
+        if (!w.auto) this.tryFire();
+      }
+    } else if (e.button === 2) {
+      this.mouseRight = true;
+    }
+  };
+
+  private onMouseUp = (e: MouseEvent): void => {
+    if (e.button === 0) this.firing = false;
+    if (e.button === 2) this.mouseRight = false;
+  };
+
+  private onWheel = (e: WheelEvent): void => {
+    if (!this.locked || this.phase !== 'playing') return;
+    e.preventDefault();
+    if (Math.abs(e.deltaY) < 1) return;
+    const order: WeaponId[] = ['phantom', 'vandal', 'sheriff', 'spectre', 'marshal'];
+    const idx = order.indexOf(this.currentWeapon);
+    const next = order[(idx + (e.deltaY > 0 ? 1 : order.length - 1)) % order.length];
+    this.switchWeapon(next);
+  };
+
+  /* ================================================================ */
+  /* Phase transitions                                                 */
+  /* ================================================================ */
+
+  private emitPhase(): void {
+    this.callbacks?.onPhase(this.phase);
+  }
+
+  private resetSession(): void {
+    this.elapsed = 0;
+    this.stats = emptyStats();
+    this.player.pos.copy(SPAWN_POINT);
+    this.player.vel.set(0, 0, 0);
+    this.player.yaw = 0;
+    this.player.pitch = 0;
+    this.player.onGround = true;
+    this.player.bobT = 0;
+    this.player.bobY = 0;
+    this.player.bobX = 0;
+    this.player.landKick = 0;
+    this.player.strafeInput = 0;
+    this.jumpQueued = false;
+
+    this.currentWeapon = this.config?.weapon ?? 'phantom';
+    this.adsT = 0;
+    this.raiseT = 1;
+    this.kick = 0;
+    this.recPitch = 0;
+    this.recYaw = 0;
+    this.bloom = 0;
+    this.shakeAmp = 0;
+    this.swayX = 0;
+    this.swayY = 0;
+    this.firing = false;
+    this.mouseRight = false;
+    this.nextFireAt = 0;
+    this.autoReloadAt = 0;
+    this.reloading = { active: false, weapon: this.currentWeapon, start: 0, duration: 0 };
+    audio.stopReload();
+    this.keys.clear();
+    (Object.keys(WEAPONS) as WeaponId[]).forEach((id) => {
+      this.ammo[id] = WEAPONS[id].magSize;
+    });
+    this.flashModel = null;
+    this.flashUntil = 0;
+    this.reaction = { waiting: true, targetUp: false, nextAt: 0, adapt: 0, lastReaction: null, recent: [] };
+    this.flick = { prevDir: null, nextAt: 0 };
+    this.trackingNextAt = 0;
+    this.lastTrackingPattern = null;
+    this.fx.reset();
+    this.camera.fov = this.settings.fov;
+    this.camera.updateProjectionMatrix();
+    this.applyWeaponVisibility();
+    this.hudFx.showScope(false);
+    this.updateWeaponPose(0);
+  }
+
+  private beginCountdown(): void {
+    this.phase = 'countdown';
+    this.pausedFromCountdown = false;
+    this.countdownStep = 3;
+    this.countdownT = 0.85;
+    this.adsT = 0;
+    this.firing = false;
+    this.hudFx.setActive(true);
+    this.hudFx.setCountdown('3', 'GET READY');
+    audio.countdownTick(false);
+    this.emitPhase();
+    this.emitHud(true);
+  }
+
+  private pauseGame(): void {
+    if (this.phase !== 'playing' && this.phase !== 'countdown') return;
+    this.pausedFromCountdown = this.phase === 'countdown';
+    this.phase = 'paused';
+    this.firing = false;
+    this.mouseRight = false;
+    this.keys.clear();
+    audio.stopReload();
+    this.hudFx.setActive(false);
+    this.hudFx.showScope(false);
+    this.emitPhase();
+    this.emitHud(true);
+  }
+
+  private resumeFromPause(): void {
+    if (this.phase !== 'paused') return;
+    if (this.pausedFromCountdown) {
+      this.beginCountdown();
+      return;
+    }
+    this.phase = 'playing';
+    this.hudFx.setActive(true);
+    this.emitPhase();
+    this.emitHud(true);
+  }
+
+  private startPlaying(): void {
+    this.phase = 'playing';
+    this.elapsed = 0;
+    this.hudFx.setCountdown(null);
+    this.initMode();
+    this.emitPhase();
+    this.emitHud(true);
+  }
+
+  private finishSession(completed: boolean): void {
+    if (!this.config) return;
+    const cfg = this.config;
+    const wasShort = completed && this.elapsed < cfg.duration - 0.05;
+    const full = completed && !wasShort;
+    const timePlayed = full ? cfg.duration : Math.min(cfg.duration, this.elapsed);
+    const stats = this.stats;
+    const accuracy = stats.shots > 0 ? stats.hits / stats.shots : 0;
+    const headshotPct = stats.hits > 0 ? stats.headHits / stats.hits : 0;
+    const samples = stats.reactionSamples;
+    const avgReactionMs = samples.length ? samples.reduce((a, b) => a + b, 0) / samples.length : null;
+    const weaponScores: Partial<Record<WeaponId, number>> = {};
+    let primaryWeapon: WeaponId = cfg.weapon;
+    let bestW = -1;
+    (Object.keys(stats.weaponScores) as WeaponId[]).forEach((wid) => {
+      const v = stats.weaponScores[wid] ?? 0;
+      if (v > 0) weaponScores[wid] = Math.round(v);
+      if (v > bestW) {
+        bestW = v;
+        primaryWeapon = wid;
+      }
+    });
+    const weaponKills: Partial<Record<WeaponId, number>> = {};
+    (Object.keys(stats.weaponKills) as WeaponId[]).forEach((wid) => {
+      const v = stats.weaponKills[wid] ?? 0;
+      if (v > 0) weaponKills[wid] = v;
+    });
+
+    const result: SessionResult = {
+      mode: cfg.mode,
+      difficultyId: cfg.difficulty.id,
+      difficultyName: cfg.difficulty.name,
+      scoreMult: cfg.difficulty.scoreMult,
+      xpMult: cfg.difficulty.xpMult,
+      completed: full,
+      durationSec: cfg.duration,
+      timePlayed,
+      score: Math.max(0, Math.round(stats.score)),
+      kills: stats.kills,
+      shots: stats.shots,
+      hits: stats.hits,
+      accuracy,
+      headshots: stats.headHits,
+      headshotPct,
+      bestCombo: stats.bestCombo,
+      avgReactionMs,
+      bestReactionMs: stats.bestReaction,
+      expired: stats.expired,
+      premature: stats.premature,
+      weaponScores,
+      weaponKills,
+      primaryWeapon,
+      startWeapon: cfg.weapon,
+      skinId: cfg.skins[primaryWeapon] ?? 'standard',
+    };
+
+    this.clearWorld();
+    audio.stopReload();
+    this.firing = false;
+    this.mouseRight = false;
+    this.keys.clear();
+    this.exitLock();
+    this.phase = 'ended';
+    this.hudFx.setActive(false);
+    this.applyWeaponVisibility(false);
+    this.emitPhase();
+    this.callbacks?.onEnd(result);
+  }
+
+  private clearWorld(): void {
+    for (const t of this.targets) this.scene.remove(t.visual.group);
+    this.targets = [];
+    for (const b of this.bots) {
+      this.scene.remove(b.visual.group);
+      this.scene.remove(b.visual.hpGroup);
+    }
+    this.bots = [];
+    this.pendingBots = [];
+    this.fx.reset();
+  }
+
+  /* ================================================================ */
+  /* Main loop                                                         */
+  /* ================================================================ */
+
+  private frame = (now: number): void => {
+    if (this.disposed) return;
+    this.raf = requestAnimationFrame(this.frame);
+    const rawDt = (now - this.lastFrame) / 1000;
+    this.lastFrame = now;
+    const dt = clamp(rawDt, 0, 0.05);
+    this.fps += (1 / Math.max(rawDt, 0.0001) - this.fps) * 0.05;
+    this.time += dt;
+
+    const phase = this.phase;
+    if (phase === 'playing' || phase === 'countdown') this.clock += dt;
+
+    if (phase === 'menu' || phase === 'ended') {
+      this.arena.update(dt, this.time);
+      this.updateCinematic(dt);
+      this.fx.update(dt, this.camera);
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+
+    if (phase === 'awaiting' || phase === 'paused') {
+      this.arena.update(dt, this.time);
+      this.applyStaticView();
+      this.updateWeaponPose(0);
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+
+    if (phase === 'countdown') {
+      this.arena.update(dt, this.time);
+      this.updateCountdown(dt);
+      this.updatePlayer(dt, false);
+      this.updateWeapon(dt, false);
+      this.applyCamera(dt);
+      this.updateWeaponPose(dt);
+      this.updateHudCrosshair();
+      this.fx.update(dt, this.camera);
+      this.emitHud(false);
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+
+    // playing
+    this.arena.update(dt, this.time);
+    this.elapsed = Math.min(this.config!.duration, this.elapsed + dt);
+    this.updatePlayer(dt, true);
+    this.updateWeapon(dt, true);
+    this.applyCamera(dt);
+    this.updateWeaponPose(dt);
+    this.updateMode(dt);
+    if (this.firing && WEAPONS[this.currentWeapon].auto) this.tryFire();
+    this.updateHudCrosshair();
+    this.fx.update(dt, this.camera);
+    this.emitHud(false);
+    this.renderer.render(this.scene, this.camera);
+
+    if (this.config && this.elapsed >= this.config.duration - 1e-4) {
+      this.finishSession(true);
+    }
+  };
+
+  private updateCinematic(_dt: number): void {
+    const t = this.time;
+    const x = Math.sin(t * 0.075) * 6.4;
+    const z = 4.2 + Math.cos(t * 0.052) * 3.4;
+    const y = 3.3 + Math.sin(t * 0.11) * 0.45;
+    this.camera.position.set(x, y, z);
+    this.camera.lookAt(0, 3.7, -18);
+    if (Math.abs(this.camera.fov - 58) > 0.001) {
+      this.camera.fov = 58;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  private applyStaticView(): void {
+    this.camera.position.set(this.player.pos.x, this.player.pos.y + EYE, this.player.pos.z);
+    this.camera.rotation.set(this.player.pitch + this.recPitch, this.player.yaw + this.recYaw, 0, 'YXZ');
+    if (Math.abs(this.camera.fov - this.settings.fov) > 0.001) {
+      this.camera.fov = this.settings.fov;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  private updateCountdown(dt: number): void {
+    this.countdownT -= dt;
+    if (this.countdownT > 0) return;
+    if (this.countdownStep > 1) {
+      this.countdownStep -= 1;
+      this.countdownT = 0.85;
+      this.hudFx.setCountdown(String(this.countdownStep), 'GET READY');
+      audio.countdownTick(false);
+    } else if (this.countdownStep === 1) {
+      this.countdownStep = 0;
+      this.countdownT = 0.7;
+      this.hudFx.setCountdown('GO', 'SESSION LIVE');
+      audio.countdownTick(true);
+    } else {
+      this.startPlaying();
+    }
+  }
+
+  /* ================================================================ */
+  /* Player movement + camera                                          */
+  /* ================================================================ */
+
+  private updatePlayer(dt: number, allowMove: boolean): void {
+    const p = this.player;
+    const w = WEAPONS[this.currentWeapon];
+    const k = (code: string) => (this.keys.has(code) ? 1 : 0);
+
+    let fwdIn = 0;
+    let strafeIn = 0;
+    if (allowMove && this.locked) {
+      fwdIn = k('KeyW') - k('KeyS');
+      strafeIn = k('KeyD') - k('KeyA');
+    }
+    p.strafeInput = strafeIn;
+
+    const yaw = p.yaw;
+    const fx = -Math.sin(yaw);
+    const fz = -Math.cos(yaw);
+    const rx = Math.cos(yaw);
+    const rz = -Math.sin(yaw);
+    let wx = fx * fwdIn + rx * strafeIn;
+    let wz = fz * fwdIn + rz * strafeIn;
+    const wl = Math.hypot(wx, wz);
+    if (wl > 0.001) {
+      wx /= wl;
+      wz /= wl;
+    }
+
+    const adsMove = lerp(1, w.adsMoveMult, easeInOutQuad(this.adsT));
+    const reloadSlow = this.reloading.active ? 0.94 : 1;
+    const maxSpeed = 6.2 * w.moveMult * adsMove * reloadSlow;
+
+    const rate = p.onGround ? (wl > 0.001 ? 14 : 11.5) : 2.6;
+    const blend = 1 - Math.exp(-rate * dt);
+    p.vel.x += (wx * maxSpeed - p.vel.x) * blend;
+    p.vel.z += (wz * maxSpeed - p.vel.z) * blend;
+
+    if (allowMove && this.jumpQueued) {
+      this.jumpQueued = false;
+      if (p.onGround) {
+        p.vel.y = 6.7;
+        p.onGround = false;
+      }
+    } else if (!allowMove) {
+      this.jumpQueued = false;
+    }
+
+    if (!p.onGround) {
+      p.vel.y -= 19.5 * dt;
+    } else {
+      p.vel.y = 0;
+    }
+
+    p.pos.x += p.vel.x * dt;
+    p.pos.z += p.vel.z * dt;
+    p.pos.y += p.vel.y * dt;
+
+    if (p.pos.y <= 0) {
+      if (!p.onGround) {
+        const impact = Math.min(1, Math.abs(p.vel.y) / 9);
+        p.landKick = Math.max(p.landKick, 0.05 * impact);
+      }
+      p.pos.y = 0;
+      p.vel.y = 0;
+      p.onGround = true;
+    }
+
+    p.pos.x = clamp(p.pos.x, BOUNDS.xMin, BOUNDS.xMax);
+    p.pos.z = clamp(p.pos.z, BOUNDS.zMin, BOUNDS.zMax);
+
+    // head bob
+    const speed = Math.hypot(p.vel.x, p.vel.z);
+    const speedRatio = clamp(speed / 6.2, 0, 1.15);
+    if (p.onGround && speedRatio > 0.05) {
+      p.bobT += dt * (5.2 + speed * 1.15);
+      const amp = (1 - easeInOutQuad(this.adsT) * 0.8) * speedRatio;
+      p.bobY += (Math.sin(p.bobT * 2) * 0.026 * amp - p.bobY) * Math.min(1, dt * 16);
+      p.bobX += (Math.cos(p.bobT) * 0.02 * amp - p.bobX) * Math.min(1, dt * 16);
+    } else {
+      p.bobY += (0 - p.bobY) * Math.min(1, dt * 10);
+      p.bobX += (0 - p.bobX) * Math.min(1, dt * 10);
+    }
+    p.landKick += (0 - p.landKick) * Math.min(1, dt * 9);
+
+    // recoil recovery (exponential, frame-rate independent)
+    const rec = Math.exp(-w.recoilRecover * dt);
+    this.recPitch *= rec;
+    this.recYaw *= rec;
+  }
+
+  private applyCamera(dt: number): void {
+    const p = this.player;
+    const w = WEAPONS[this.currentWeapon];
+    const rightX = Math.cos(p.yaw);
+    const rightZ = -Math.sin(p.yaw);
+    const bobAmp = 1 - this.adsT * 0.35;
+    this.camera.position.set(
+      p.pos.x + rightX * p.bobX * bobAmp,
+      p.pos.y + EYE + p.bobY * bobAmp - p.landKick,
+      p.pos.z + rightZ * p.bobX * bobAmp,
+    );
+
+    let shakeP = 0;
+    let shakeY = 0;
+    let shakeR = 0;
+    if (this.settings.screenShake && this.shakeAmp > 0.002) {
+      shakeP = (Math.random() - 0.5) * 2 * this.shakeAmp * 0.011;
+      shakeY = (Math.random() - 0.5) * 2 * this.shakeAmp * 0.011;
+      shakeR = (Math.random() - 0.5) * 2 * this.shakeAmp * 0.009;
+    }
+    const speedRatio = clamp(Math.hypot(p.vel.x, p.vel.z) / 6.2, 0, 1.15);
+    const tilt = -p.strafeInput * 0.011 * speedRatio * (1 - this.adsT * 0.65);
+
+    this.camera.rotation.set(p.pitch + this.recPitch + shakeP, p.yaw + this.recYaw + shakeY, tilt + shakeR, 'YXZ');
+
+    const targetFov = this.settings.fov * lerp(1, w.adsZoom, easeInOutQuad(this.adsT));
+    const newFov = lerp(this.camera.fov, targetFov, 1 - Math.exp(-18 * dt));
+    if (Math.abs(newFov - this.camera.fov) > 0.0005) {
+      this.camera.fov = newFov;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  /* ================================================================ */
+  /* Weapon state + viewmodel                                          */
+  /* ================================================================ */
+
+  private scopeActive(): boolean {
+    if (!this.config) return false;
+    const w = WEAPONS[this.currentWeapon];
+    if (!w.scoped) return false;
+    if (this.reloading.active && this.reloading.weapon === this.currentWeapon) return false;
+    return this.adsT > 0.6;
+  }
+
+  private applyWeaponVisibility(showCurrent = true): void {
+    (Object.keys(this.models) as WeaponId[]).forEach((id) => {
+      const m = this.models[id];
+      let vis = showCurrent && id === this.currentWeapon;
+      if (vis && id === 'marshal' && (this.phase === 'playing' || this.phase === 'countdown') && this.scopeActive()) vis = false;
+      m.group.visible = vis;
+    });
+  }
+
+  private currentSpreadDeg(): number {
+    const w = WEAPONS[this.currentWeapon];
+    const e = easeInOutQuad(this.adsT);
+    const base = lerp(w.hipSpread, w.adsSpread, e);
+    const speedRatio = clamp(Math.hypot(this.player.vel.x, this.player.vel.z) / 6.2, 0, 1.4);
+    const movePen = speedRatio * lerp(0.36, 0.03, e);
+    let extra = 0;
+    if (w.scoped && e > 0.6) {
+      extra = Math.max(0, Math.sin(this.clock * 1.15) * 0.02 + Math.sin(this.clock * 0.63) * 0.012) + speedRatio * 0.35;
+    }
+    return Math.max(0.004, base + this.bloom + movePen + extra);
+  }
+
+  private startReload(): void {
+    if (this.phase !== 'playing') return;
+    const w = WEAPONS[this.currentWeapon];
+    if (this.reloading.active) return;
+    if (this.ammo[this.currentWeapon] >= w.magSize) return;
+    this.reloading = { active: true, weapon: this.currentWeapon, start: this.clock, duration: w.reloadTime };
+    this.autoReloadAt = 0;
+    audio.startReload(w.id as GunKind);
+    this.emitHud(true);
+  }
+
+  private cancelReload(): void {
+    if (this.reloading.active) {
+      this.reloading.active = false;
+      audio.stopReload();
+    }
+  }
+
+  private switchWeaponBySlot(slot: number): void {
+    const id = (Object.keys(WEAPONS) as WeaponId[]).find((wid) => WEAPONS[wid].slot === slot);
+    if (id) this.switchWeapon(id);
+  }
+
+  private switchWeapon(id: WeaponId): void {
+    if (id === this.currentWeapon) return;
+    if (this.phase !== 'playing' && this.phase !== 'countdown') return;
+    this.cancelReload();
+    this.autoReloadAt = 0;
+    this.currentWeapon = id;
+    this.raiseT = 0;
+    this.nextFireAt = Math.max(this.nextFireAt, this.clock + 0.12);
+    this.bloom = 0;
+    // keep recoil offsets decaying naturally but clear part of the kick
+    this.kick *= 0.3;
+    if (this.flashModel) {
+      this.flashModel.flash.visible = false;
+      this.flashModel = null;
+    }
+    audio.stopReload();
+    audio.emptyClick();
+    this.applyWeaponVisibility();
+    this.hudFx.showScope(false);
+    this.emitHud(true);
+  }
+
+  private updateWeapon(dt: number, simulate: boolean): void {
+    const w = WEAPONS[this.currentWeapon];
+    const reloadingThis = this.reloading.active && this.reloading.weapon === this.currentWeapon;
+
+    const adsTarget = this.mouseRight && !reloadingThis ? 1 : 0;
+    const adsRate = adsTarget > this.adsT ? 15 : 13;
+    this.adsT += (adsTarget - this.adsT) * (1 - Math.exp(-adsRate * dt));
+    if (this.adsT < 0.001) this.adsT = 0;
+
+    if (this.raiseT < 1) this.raiseT = Math.min(1, this.raiseT + dt / 0.16);
+
+    // decay
+    this.bloom = Math.max(0, this.bloom - w.bloomRecover * dt);
+    this.kick *= Math.exp(-15 * dt);
+    this.shakeAmp *= Math.exp(-9 * dt);
+    this.swayX *= Math.exp(-8 * dt);
+    this.swayY *= Math.exp(-8 * dt);
+
+    if (this.flashModel && this.clock >= this.flashUntil) {
+      this.flashModel.flash.visible = false;
+      this.flashModel = null;
+    }
+
+    if (!simulate) return;
+
+    if (this.reloading.active) {
+      if (this.clock - this.reloading.start >= this.reloading.duration) {
+        const rw = this.reloading.weapon;
+        this.ammo[rw] = WEAPONS[rw].magSize;
+        this.reloading.active = false;
+        this.emitHud(true);
+      }
+    }
+
+    if (this.autoReloadAt > 0 && this.clock >= this.autoReloadAt) {
+      this.autoReloadAt = 0;
+      if (this.ammo[this.currentWeapon] <= 0 && !this.reloading.active) this.startReload();
+    }
+
+    this.applyWeaponVisibility();
+  }
+
+  private updateWeaponPose(_dt: number): void {
+    // NOTE: weapon root is a child of the camera, so its local space is camera space.
+    const model = this.models[this.currentWeapon];
+    const w = WEAPONS[this.currentWeapon];
+    const e = easeInOutQuad(this.adsT);
+
+    let px = lerp(model.hipPos.x, model.adsPos.x, e);
+    let py = lerp(model.hipPos.y, model.adsPos.y, e);
+    let pz = lerp(model.hipPos.z, model.adsPos.z, e);
+    let rx = lerp(model.hipRot.x, model.adsRot.x, e);
+    let ry = lerp(model.hipRot.y, model.adsRot.y, e);
+    let rz = lerp(model.hipRot.z, model.adsRot.z, e);
+    // shrink the viewmodel slightly while aiming so the sight picture stays clear
+    model.group.scale.setScalar(lerp(1, 0.86, e));
+
+    // bob + movement sway
+    const speedRatio = clamp(Math.hypot(this.player.vel.x, this.player.vel.z) / 6.2, 0, 1.15);
+    const moving = this.player.onGround ? speedRatio : 0;
+    const bobScale = (1 - e * 0.88) * moving;
+    px += Math.sin(this.player.bobT) * 0.011 * bobScale;
+    py += -Math.abs(Math.cos(this.player.bobT)) * 0.009 * bobScale;
+    rz += Math.sin(this.player.bobT) * 0.012 * bobScale;
+
+    // look sway
+    const swayScale = 1 - e * 0.65;
+    px += this.swayX * 0.5 * swayScale;
+    py += -this.swayY * 0.42 * swayScale;
+    ry += this.swayX * 1.5 * swayScale;
+    rx += this.swayY * 1.2 * swayScale;
+    rz += -this.swayX * 0.9 * swayScale;
+
+    // recoil kick
+    px += this.kick * 0.06;
+    py += this.kick * 0.14;
+    pz += this.kick * 0.62;
+    rx += this.kick * 2.5;
+    rz += this.kick * 0.25 * (Math.random() * 2 - 1);
+
+    // reload animation
+    const reloadingThis = this.reloading.active && this.reloading.weapon === this.currentWeapon;
+    if (reloadingThis) {
+      const p = clamp((this.clock - this.reloading.start) / this.reloading.duration, 0, 1);
+      const s = Math.sin(Math.PI * p);
+      animateReload(model, p);
+      const adsMul = 1 - e * 0.4;
+      rz += model.reloadTiltZ * s * adsMul;
+      rx += model.reloadTiltX * s * adsMul;
+      py -= model.reloadDip * s * adsMul;
+      px -= model.reloadDip * 0.5 * s * adsMul;
+    } else if (this.adsT < 0.05) {
+      animateReload(model, 0);
+    } else {
+      animateReload(model, 0);
+    }
+
+    // weapon switch raise
+    if (this.raiseT < 1) {
+      const k = 1 - easeOutCubic(this.raiseT);
+      py -= k * 0.26;
+      rx -= k * 0.55;
+      rz += k * 0.12;
+    }
+
+    // landing dip
+    py -= this.player.landKick * 0.35;
+
+    // sprint-like bob for movement tilt
+    ry += -this.player.strafeInput * 0.02 * moving * (1 - e * 0.7);
+
+    this.weaponRoot.position.set(0, 0, 0);
+    this.weaponRoot.rotation.set(0, 0, 0);
+    model.group.position.set(px, py, pz);
+    model.group.rotation.set(rx, ry, rz, 'YXZ');
+    if (model.id !== this.currentWeapon) model.group.visible = false;
+
+    // muzzle flash fade
+    if (model.flash.visible) {
+      const remain = clamp((this.flashUntil - this.clock) / Math.max(0.001, model.flashTime), 0, 1);
+      model.flashMat.opacity = remain;
+    }
+    void w;
+  }
+
+  private updateHudCrosshair(): void {
+    const w = WEAPONS[this.currentWeapon];
+    const scoped = this.scopeActive();
+    this.hudFx.showScope(scoped);
+    if (scoped) return;
+    const focal = window.innerHeight / 2 / Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2);
+    const spreadRad = THREE.MathUtils.degToRad(this.currentSpreadDeg());
+    const gap = this.settings.crosshair.gap + Math.tan(spreadRad) * focal;
+    this.hudFx.setGap(gap);
+    void w;
+  }
+
+  /* ================================================================ */
+  /* Firing + hit detection                                            */
+  /* ================================================================ */
+
+  private tryFire(): void {
+    if (this.phase !== 'playing') return;
+    const w = WEAPONS[this.currentWeapon];
+    if (this.reloading.active) return;
+    if (this.clock < this.nextFireAt) return;
+
+    if (this.ammo[this.currentWeapon] <= 0) {
+      if (this.clock - this.lastEmptyClick > 0.22) {
+        this.lastEmptyClick = this.clock;
+        audio.emptyClick();
+      }
+      if (!this.reloading.active) this.startReload();
+      return;
+    }
+
+    this.nextFireAt = this.clock + Math.max(w.fireInterval, w.cycleTime);
+    this.ammo[this.currentWeapon] -= 1;
+    this.stats.shots += 1;
+
+    const model = this.models[this.currentWeapon];
+    model.flash.visible = true;
+    model.flash.rotation.z = Math.random() * Math.PI * 2;
+    model.flash.scale.setScalar(0.85 + Math.random() * 0.3);
+    model.flashMat.opacity = 1;
+    this.flashUntil = this.clock + model.flashTime;
+    this.flashModel = model;
+
+    // camera basis (quaternion is current; position synced in applyCamera)
+    const origin = this.tmpA.copy(this.camera.position);
+    const fwd = this.tmpB.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    const right = this.tmpC.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
+    const up = this.tmpD.set(0, 1, 0).applyQuaternion(this.camera.quaternion);
+    const spreadRad = THREE.MathUtils.degToRad(this.currentSpreadDeg());
+    const r = Math.tan(spreadRad) * Math.sqrt(Math.random());
+    const th = Math.random() * Math.PI * 2;
+    const dir = this.tmpE.copy(fwd).addScaledVector(right, r * Math.cos(th)).addScaledVector(up, r * Math.sin(th)).normalize();
+
+    // muzzle world position
+    this.weaponRoot.updateMatrixWorld(true);
+    const muzzlePos = this.tmpF;
+    model.muzzle.getWorldPosition(muzzlePos);
+    this.fx.flashLight(muzzlePos, model.flashColor, model.flashLight, model.flashTime * 1.1);
+    audio.gunshot(w.id as GunKind);
+
+    // hitscan
+    const hit = this.castRay(origin, dir);
+    const tracer = TRACERS[w.id];
+    const dist = Math.max(0.6, origin.distanceTo(hit.point));
+    this.fx.spawnTracerDir(muzzlePos, dir, dist, tracer.color, tracer.radius, tracer.life, 0.8);
+
+    // recoil
+    this.recPitch += THREE.MathUtils.degToRad(w.recoilPitch);
+    this.recYaw += THREE.MathUtils.degToRad(w.recoilYaw) * (Math.random() * 2 - 1);
+    this.bloom = Math.min(w.maxBloom, this.bloom + w.bloomPerShot);
+    this.kick = Math.min(0.4, this.kick + w.kickBack);
+    this.shakeAmp = Math.min(3.5, this.shakeAmp + w.shake * 0.5);
+
+    if (hit.kind === 'sphere' && hit.target) {
+      this.applySphereHit(hit.target, hit.part === 'head', hit.point);
+    } else if (hit.kind === 'bot' && hit.bot) {
+      this.applyBotHit(hit.bot, hit.part === 'head', hit.point);
+    } else {
+      this.applyMiss(hit.point);
+    }
+
+    if (this.ammo[this.currentWeapon] === 0) this.autoReloadAt = this.clock + 0.24;
+    this.emitHud(true);
+  }
+
+  private rayBox(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, minX: number, minY: number, minZ: number, maxX: number, maxY: number, maxZ: number, maxT: number): number {
+    let tmin = 0;
+    let tmax = maxT;
+    const o = [ox, oy, oz];
+    const d = [dx, dy, dz];
+    const mn = [minX, minY, minZ];
+    const mx = [maxX, maxY, maxZ];
+    for (let i = 0; i < 3; i++) {
+      if (Math.abs(d[i]) < 1e-8) {
+        if (o[i] < mn[i] || o[i] > mx[i]) return Infinity;
+        continue;
+      }
+      let t1 = (mn[i] - o[i]) / d[i];
+      let t2 = (mx[i] - o[i]) / d[i];
+      if (t1 > t2) {
+        const tt = t1;
+        t1 = t2;
+        t2 = tt;
+      }
+      if (t1 > tmin) tmin = t1;
+      if (t2 < tmax) tmax = t2;
+      if (tmin > tmax) return Infinity;
+    }
+    return tmin;
+  }
+
+  private castRay(origin: THREE.Vector3, dir: THREE.Vector3): RayHit {
+    const hit = this.rayHit;
+    hit.kind = 'world';
+    hit.target = null;
+    hit.bot = null;
+    hit.part = 'body';
+    hit.t = 0;
+
+    const ox = origin.x;
+    const oy = origin.y;
+    const oz = origin.z;
+    const dx = dir.x;
+    const dy = dir.y;
+    const dz = dir.z;
+    let bestT = Infinity;
+    let bestTarget: SphereTarget | null = null;
+    let bestBot: BotEntity | null = null;
+    let bestPart: 'head' | 'body' = 'body';
+
+    // sphere targets
+    for (const t of this.targets) {
+      if (!t.alive) continue;
+      const cx = t.pos.x - ox;
+      const cy = t.pos.y - oy;
+      const cz = t.pos.z - oz;
+      const proj = cx * dx + cy * dy + cz * dz;
+      if (proj <= 0) continue;
+      const d2 = cx * cx + cy * cy + cz * cz - proj * proj;
+      const R = t.radius;
+      if (d2 > R * R) continue;
+      const th = proj - Math.sqrt(R * R - d2);
+      if (th < bestT) {
+        bestT = th;
+        bestTarget = t;
+        bestBot = null;
+        const core = R * t.coreRatio;
+        bestPart = d2 <= core * core ? 'head' : 'body';
+      }
+    }
+
+    // bots: head sphere + body box
+    for (const b of this.bots) {
+      if (b.dead) continue;
+      const hx = b.pos.x - ox;
+      const hy = b.pos.y + 1.86 - oy;
+      const hz = b.pos.z - oz;
+      const hp = hx * dx + hy * dy + hz * dz;
+      if (hp > 0) {
+        const d2 = hx * hx + hy * hy + hz * hz - hp * hp;
+        const R = b.headR;
+        if (d2 <= R * R) {
+          const th = hp - Math.sqrt(R * R - d2);
+          if (th < bestT) {
+            bestT = th;
+            bestBot = b;
+            bestTarget = null;
+            bestPart = 'head';
+          }
+        }
+      }
+      const tb = this.rayBox(ox, oy, oz, dx, dy, dz, b.pos.x - 0.34, b.pos.y + 0.2, b.pos.z - 0.24, b.pos.x + 0.34, b.pos.y + 1.6, b.pos.z + 0.24, bestT);
+      if (tb < bestT) {
+        bestT = tb;
+        bestBot = b;
+        bestTarget = null;
+        bestPart = 'body';
+      }
+    }
+
+    if (bestTarget || bestBot) {
+      hit.kind = bestTarget ? 'sphere' : 'bot';
+      hit.target = bestTarget;
+      hit.bot = bestBot;
+      hit.part = bestPart;
+      hit.t = bestT;
+      hit.point.set(ox + dx * bestT, oy + dy * bestT, oz + dz * bestT);
+      return hit;
+    }
+
+    // arena planes
+    let tW = 130;
+    const test = (t: number) => {
+      if (t > 0.01 && t < tW) tW = t;
+    };
+    if (dy < -1e-6) test((0 - oy) / dy);
+    else if (dy > 1e-6) test((ARENA.height - oy) / dy);
+    if (dx > 1e-6) test((ARENA.halfWidth - ox) / dx);
+    else if (dx < -1e-6) test((-ARENA.halfWidth - ox) / dx);
+    if (dz > 1e-6) test((ARENA.frontZ - oz) / dz);
+    else if (dz < -1e-6) test((ARENA.backZ - oz) / dz);
+
+    hit.t = tW;
+    hit.point.set(ox + dx * tW, oy + dy * tW, oz + dz * tW);
+    return hit;
+  }
+
+  /* ================================================================ */
+  /* Scoring + hit callbacks                                           */
+  /* ================================================================ */
+
+  private comboMult(): number {
+    return 1 + Math.min(this.stats.combo, 40) * 0.015;
+  }
+
+  private award(points: number): number {
+    const gained = points * this.comboMult() * this.config!.difficulty.scoreMult;
+    this.stats.score += gained;
+    const w = this.currentWeapon;
+    this.stats.weaponScores[w] = (this.stats.weaponScores[w] ?? 0) + gained;
+    return gained;
+  }
+
+  private penalize(points: number): void {
+    this.stats.score = Math.max(0, this.stats.score - points);
+  }
+
+  private bumpCombo(): void {
+    this.stats.combo += 1;
+    if (this.stats.combo > this.stats.bestCombo) this.stats.bestCombo = this.stats.combo;
+  }
+
+  private recordReaction(ms: number): void {
+    this.stats.reactionSamples.push(ms);
+    if (this.stats.bestReaction === null || ms < this.stats.bestReaction) this.stats.bestReaction = ms;
+  }
+
+  private ensureProjectionFresh(): void {
+    this.camera.updateMatrixWorld();
+    this.camera.matrixWorldInverse.copy(this.camera.matrixWorld).invert();
+  }
+
+  private applyMiss(point: THREE.Vector3): void {
+    const mode = this.config!.mode;
+    this.stats.combo = 0;
+
+    this.ensureProjectionFresh();
+    if (mode === 'reaction' && this.reaction.waiting) {
+      this.stats.premature += 1;
+      const penalty = 75;
+      this.penalize(penalty);
+      this.hudFx.toast(`PREMATURE  −${penalty}`, 'bad');
+    } else if (mode === 'precision') {
+      this.penalize(25);
+      this.hudFx.popScreen('−25', 'miss');
+    }
+
+    this.fx.spawnBurst(point, 0x9fc4ff, 5, 2.4, 0.036, 0.3, { up: 0.15, grav: 7, jitter: 0.02 });
+    this.fx.spawnRing(point, 0x7fb6ff, 0.12, 0.8, 0.22);
+    this.hudFx.miss();
+    if (this.settings.hitSounds && this.clock - this.lastMissSound > 0.08) {
+      this.lastMissSound = this.clock;
+      audio.miss();
+    }
+  }
+
+  private applySphereHit(t: SphereTarget, head: boolean, point: THREE.Vector3): void {
+    const mode = this.config!.mode;
+    this.stats.hits += 1;
+    if (head) this.stats.headHits += 1;
+
+    if (mode === 'tracking') {
+      const w = WEAPONS[this.currentWeapon];
+      const dmg = w.damage * (head ? w.headMult : 1);
+      const gained = this.award(dmg * 0.42);
+      this.bumpCombo();
+      this.ensureProjectionFresh();
+      this.hudFx.hitmarker(head ? 'head' : 'body');
+      if (this.settings.damageNumbers) this.hudFx.popNumber(String(Math.round(dmg)), point, this.camera, head ? 'head' : 'dmg');
+      this.fx.spawnBurst(point, head ? 0xffb057 : 0xff9a52, head ? 6 : 4, 2.8, 0.042, 0.3, { up: 0.2, grav: 2, jitter: 0.04 });
+      t.hp -= dmg;
+      if (t.hp <= 0) {
+        this.stats.kills += 1;
+        this.stats.weaponKills[this.currentWeapon] = (this.stats.weaponKills[this.currentWeapon] ?? 0) + 1;
+        const bonus = this.award(260);
+        this.bumpCombo();
+        audio.destroy('target');
+        this.hudFx.hitmarker(head ? 'headkill' : 'kill');
+        this.fx.spawnRing(t.pos, 0xffa25e, t.radius * 1.4, t.radius * 6.5, 0.36);
+        this.fx.spawnBurst(t.pos, 0xff8a3d, 22, 6, 0.08, 0.6, { up: 0.4 });
+        this.fx.spawnBurst(t.pos, 0xffffff, 8, 4.5, 0.05, 0.36, { up: 0.4 });
+        if (this.settings.damageNumbers) this.hudFx.popNumber(`+${Math.round(bonus)}`, t.pos, this.camera, 'score');
+        this.removeTarget(t);
+        this.trackingNextAt = this.clock + 0.38;
+      }
+      void gained;
+      return;
+    }
+
+    // one-hit modes: gridshot, precision, reaction, flick
+    const held = Math.max(0, this.elapsed - t.spawnTime);
+    let base = 0;
+    if (mode === 'gridshot') {
+      base = 140 + 110 * clamp(1 - held / 2.4, 0, 1) + (head ? 60 : 0);
+    } else if (mode === 'precision') {
+      const dist = Math.hypot(t.pos.x - this.player.pos.x, t.pos.z - this.player.pos.z);
+      const weight = clamp((0.28 / t.radius) * (dist / 16), 0.25, 3.6);
+      base = 120 + 140 * weight + 50 * clamp(1 - held / 3, 0, 1) + (head ? 80 : 0);
+    } else if (mode === 'flick') {
+      const remaining = t.hasExpiry ? clamp((t.expireAt - this.clock) / Math.max(0.01, t.lifetime), 0, 1) : 0;
+      base = 110 + 90 * remaining + Math.min(t.entryAngle, 45) * 2.2 + (head ? 55 : 0);
+    } else if (mode === 'reaction') {
+      const rt = held * 1000;
+      base = 100 + clamp(300 - rt, 0, 300) + (head ? 50 : 0);
+    }
+
+    const gained = this.award(base);
+    this.bumpCombo();
+    this.stats.kills += 1;
+    this.stats.weaponKills[this.currentWeapon] = (this.stats.weaponKills[this.currentWeapon] ?? 0) + 1;
+
+    // reaction time is only meaningful where a target appears and must be hit quickly
+    if (mode === 'flick' || mode === 'reaction') {
+      this.recordReaction(held * 1000);
+    }
+
+    const color = TARGET_COLORS[t.visual.kind].accent;
+    this.ensureProjectionFresh();
+    this.fx.spawnBurst(t.pos, color, 18, 5.6, 0.075, 0.55, { up: 0.4 });
+    this.fx.spawnBurst(t.pos, 0xffffff, 7, 4.2, 0.05, 0.34, { up: 0.4 });
+    this.fx.spawnRing(t.pos, head ? 0xffb057 : color, t.radius * 1.3, t.radius * 6, 0.34);
+    audio.destroy(head ? 'core' : 'target');
+    this.hudFx.hitmarker(head ? 'headkill' : 'kill');
+    if (this.settings.damageNumbers) this.hudFx.popNumber(`+${Math.round(gained)}`, point, this.camera, head ? 'core' : 'score');
+
+    const entryDir = t.dir;
+    const expireAt = t.expireAt;
+    const lifetime = t.lifetime;
+    const entryAngle = t.entryAngle;
+    this.removeTarget(t);
+
+    if (mode === 'reaction') {
+      this.onReactionKilled(held * 1000);
+    } else if (mode === 'flick') {
+      void entryDir;
+      void expireAt;
+      void lifetime;
+      void entryAngle;
+      // next target spawns on the following update tick (immediate refill)
+    }
+  }
+
+  private applyBotHit(b: BotEntity, head: boolean, point: THREE.Vector3): void {
+    const w = WEAPONS[this.currentWeapon];
+    this.stats.hits += 1;
+    if (head) this.stats.headHits += 1;
+    const dmg = w.damage * (head ? w.headMult : 1);
+    b.hp -= dmg;
+    b.hitFlash = 0.09;
+
+    this.ensureProjectionFresh();
+    this.hudFx.hitmarker(head ? 'head' : 'body');
+    if (this.settings.damageNumbers) this.hudFx.popNumber(String(Math.round(dmg)), point, this.camera, head ? 'head' : 'dmg');
+    this.fx.spawnBurst(point, head ? 0xffb057 : 0xbfd8ff, head ? 8 : 5, 3.4, 0.045, 0.34, { up: 0.2, grav: 5, jitter: 0.05 });
+
+    const frac = clamp(b.hp / b.maxHp, 0, 1);
+    b.visual.hpFill.scale.x = Math.max(0.001, frac);
+    b.visual.hpMat.color.setHex(frac < 0.35 ? 0xff7a45 : b.accent);
+
+    if (b.hp <= 0) {
+      this.stats.kills += 1;
+      const base = (b.variant === 'stationary' ? 120 : b.variant === 'strafer' ? 175 : 230) + (head ? 95 : 0);
+      const gained = this.award(base);
+      this.bumpCombo();
+      this.stats.weaponKills[this.currentWeapon] = (this.stats.weaponKills[this.currentWeapon] ?? 0) + 1;
+      audio.destroy('bot');
+      this.hudFx.hitmarker(head ? 'headkill' : 'kill');
+      if (this.settings.damageNumbers) this.hudFx.popNumber(`+${Math.round(gained)}`, point, this.camera, 'score');
+      const center = this.tmpBurst.set(b.pos.x, b.pos.y + 1.25, b.pos.z);
+      this.fx.spawnRing(center, 0xff8a5a, 0.5, 5.4, 0.38);
+      this.fx.spawnBurst(center, 0xff9a52, 22, 6.2, 0.085, 0.65, { up: 0.5, jitter: 0.5 });
+      this.fx.spawnBurst(center, 0xcfe2ff, 9, 4.6, 0.055, 0.42, { up: 0.5, jitter: 0.4 });
+      const delay = (0.55 + Math.random() * 0.25) / (0.55 + 0.45 * this.config!.difficulty.spawnRateMult);
+      this.removeBot(b);
+      this.pendingBots.push({ at: this.clock + delay });
+    }
+  }
+
+  /* ================================================================ */
+  /* Target helpers                                                    */
+  /* ================================================================ */
+
+  private progress(): number {
+    return clamp(this.elapsed / Math.max(1, this.config!.duration), 0, 1);
+  }
+
+  private removeTarget(t: SphereTarget): void {
+    t.alive = false;
+    this.scene.remove(t.visual.group);
+    const i = this.targets.indexOf(t);
+    if (i >= 0) this.targets.splice(i, 1);
+  }
+
+  private removeBot(b: BotEntity): void {
+    b.dead = true;
+    this.scene.remove(b.visual.group);
+    this.scene.remove(b.visual.hpGroup);
+    const i = this.bots.indexOf(b);
+    if (i >= 0) this.bots.splice(i, 1);
+  }
+
+  private pickTargetPos(opts: {
+    minSepDeg?: number;
+    minAimDeg?: number;
+    avoidDir?: THREE.Vector3 | null;
+    minAvoidDeg?: number;
+    xAbs?: number;
+    yMin?: number;
+    yMax?: number;
+    zMin?: number;
+    zMax?: number;
+    sampler?: () => THREE.Vector3;
+  }): THREE.Vector3 {
+    const xAbs = opts.xAbs ?? 11.6;
+    const yMin = opts.yMin ?? 1.35;
+    const yMax = opts.yMax ?? 6.2;
+    const zMin = opts.zMin ?? -30;
+    const zMax = opts.zMax ?? -9;
+    const sampler = opts.sampler ?? (() => new THREE.Vector3(rand(-xAbs, xAbs), rand(yMin, yMax), rand(zMin, zMax)));
+
+    // forward from aim
+    const cp = Math.cos(this.player.pitch);
+    const aimF = this.tmpG.set(-Math.sin(this.player.yaw) * cp, Math.sin(this.player.pitch), -Math.cos(this.player.yaw) * cp);
+
+    const attempt = (sepDeg: number, aimDeg: number, avoidDeg: number): THREE.Vector3 | null => {
+      const cosAim = Math.cos(THREE.MathUtils.degToRad(aimDeg));
+      const cosSep = Math.cos(THREE.MathUtils.degToRad(sepDeg));
+      const cosAvoid = Math.cos(THREE.MathUtils.degToRad(avoidDeg));
+      for (let i = 0; i < 28; i++) {
+        const p = sampler();
+        const dx = p.x - SPAWN_EYE.x;
+        const dy = p.y - SPAWN_EYE.y;
+        const dz = p.z - SPAWN_EYE.z;
+        const len = Math.hypot(dx, dy, dz) || 1;
+        const ux = dx / len;
+        const uy = dy / len;
+        const uz = dz / len;
+        if (aimDeg > 0 && ux * aimF.x + uy * aimF.y + uz * aimF.z > cosAim) continue;
+        if (opts.avoidDir && avoidDeg > 0) {
+          if (ux * opts.avoidDir.x + uy * opts.avoidDir.y + uz * opts.avoidDir.z > cosAvoid) continue;
+        }
+        if (sepDeg > 0) {
+          let ok = true;
+          for (const t of this.targets) {
+            if (!t.alive) continue;
+            const tx = t.pos.x - SPAWN_EYE.x;
+            const ty = t.pos.y - SPAWN_EYE.y;
+            const tz = t.pos.z - SPAWN_EYE.z;
+            const tl = Math.hypot(tx, ty, tz) || 1;
+            if ((ux * tx + uy * ty + uz * tz) / tl > cosSep) {
+              ok = false;
+              break;
+            }
+          }
+          if (!ok) continue;
+        }
+        return p;
+      }
+      return null;
+    };
+
+    const sep = opts.minSepDeg ?? 0;
+    const aim = opts.minAimDeg ?? 0;
+    const avoid = opts.minAvoidDeg ?? 0;
+    return (
+      attempt(sep, aim, avoid) ??
+      attempt(sep * 0.5, aim * 0.5, avoid * 0.55) ??
+      attempt(sep * 0.25, 0, avoid * 0.3) ??
+      sampler()
+    );
+  }
+
+  private createSphereTarget(kind: TargetVisualKind, pos: THREE.Vector3, radius: number, coreRatio: number, extra?: Partial<SphereTarget>): SphereTarget {
+    const visual = createTargetVisual(kind, coreRatio);
+    visual.group.position.copy(pos);
+    visual.group.scale.setScalar(radius * 0.3);
+    this.scene.add(visual.group);
+    const t: SphereTarget = {
+      id: this.nextId++,
+      kind,
+      pos: pos.clone(),
+      radius,
+      coreRatio,
+      visual,
+      alive: true,
+      spawnTime: this.elapsed,
+      bornAt: this.clock,
+      hp: 1,
+      maxHp: 1,
+      hasExpiry: false,
+      expireAt: 0,
+      lifetime: 0,
+      entryAngle: 0,
+      dir: null,
+      motion: null,
+      seed: Math.random() * Math.PI * 2,
+      ...extra,
+    };
+    this.targets.push(t);
+    return t;
+  }
+
+  /* ================================================================ */
+  /* Modes                                                             */
+  /* ================================================================ */
+
+  private initMode(): void {
+    const mode = this.config!.mode;
+    const d = this.config!.difficulty;
+    if (mode === 'gridshot') {
+      const n = this.gridDesired();
+      for (let i = 0; i < n; i++) this.spawnGridTarget();
+    } else if (mode === 'precision') {
+      const n = this.precisionDesired();
+      for (let i = 0; i < n; i++) this.spawnPrecisionTarget();
+    } else if (mode === 'tracking') {
+      this.spawnTrackingTarget();
+    } else if (mode === 'reaction') {
+      this.reaction.waiting = true;
+      this.reaction.targetUp = false;
+      this.reaction.adapt = 0;
+      this.reaction.lastReaction = null;
+      this.reaction.recent = [];
+      this.reaction.nextAt = this.clock + rand(0.85, 1.5) / d.spawnRateMult;
+    } else if (mode === 'flick') {
+      this.spawnFlickTarget();
+    } else if (mode === 'bots') {
+      const n = this.botsDesired();
+      for (let i = 0; i < n; i++) this.spawnBot(0.09 * i);
+    }
+  }
+
+  private updateMode(dt: number): void {
+    const mode = this.config!.mode;
+    const d = this.config!.difficulty;
+
+    if (mode === 'gridshot') {
+      const desired = this.gridDesired();
+      while (this.targets.length < desired) this.spawnGridTarget();
+    } else if (mode === 'precision') {
+      const desired = this.precisionDesired();
+      while (this.targets.length < desired) this.spawnPrecisionTarget();
+    } else if (mode === 'tracking') {
+      if (this.targets.length === 0 && this.clock >= this.trackingNextAt) {
+        this.spawnTrackingTarget();
+      }
+      for (const t of this.targets) {
+        if (t.motion) this.updateTrackingTarget(t, dt);
+      }
+    } else if (mode === 'reaction') {
+      this.updateReaction();
+    } else if (mode === 'flick') {
+      if (this.targets.length === 0 && this.clock >= this.flick.nextAt) this.spawnFlickTarget();
+    } else if (mode === 'bots') {
+      this.updateBots(dt);
+    }
+
+    this.updateTargetVisuals(dt);
+    void d;
+  }
+
+  /* ---------------- Gridshot ---------------- */
+
+  private gridDesired(): number {
+    const d = this.config!.difficulty;
+    const p = this.progress();
+    const add = p >= 0.66 ? 2 : p >= 0.33 ? 1 : 0;
+    return Math.min(9, d.count + add);
+  }
+
+  private spawnGridTarget(): void {
+    const d = this.config!.difficulty;
+    const radius = 0.6 * d.sizeMult * (1 - 0.14 * this.progress()) * rand(0.93, 1.07);
+    const pos = this.pickTargetPos({ minSepDeg: 5.0, minAimDeg: 3.4, zMax: -8.2 });
+    this.createSphereTarget('grid', pos, radius, d.coreRatio);
+  }
+
+  /* ---------------- Precision ---------------- */
+
+  private precisionDesired(): number {
+    return Math.max(2, Math.round(this.config!.difficulty.count * 0.8));
+  }
+
+  private spawnPrecisionTarget(): void {
+    const d = this.config!.difficulty;
+    const radius = 0.34 * d.sizeMult * rand(0.65, 1.15) * (1 - 0.12 * this.progress());
+    const sampler = () => new THREE.Vector3(rand(-11.2, 11.2), rand(1.35, 6.0), -(9 + Math.pow(Math.random(), 0.9) * 23));
+    const pos = this.pickTargetPos({ minSepDeg: 4.2, minAimDeg: 2.6, sampler });
+    this.createSphereTarget('precision', pos, radius, d.coreRatio);
+  }
+
+  /* ---------------- Tracking ---------------- */
+
+  private trackingPatterns(): TrackingMotion['pattern'][] {
+    const d = this.config!.difficulty;
+    const pool: TrackingMotion['pattern'][] = ['horizontal', 'vertical', 'circle', 'diagonal', 'figure8'];
+    const evasiveAllowed = d.speedMult >= 1.15 || d.spawnRateMult >= 1.12;
+    if (evasiveAllowed) pool.push('evasive');
+    return pool;
+  }
+
+  private spawnTrackingTarget(): void {
+    const d = this.config!.difficulty;
+    const radius = 0.95 * clamp(d.sizeMult, 0.72, 1.3);
+    const hp = 600 + 300 * d.speedMult + 30 * d.count;
+    const pos = new THREE.Vector3(rand(-4, 4), rand(3.6, 4.8), rand(-24, -13));
+    const t = this.createSphereTarget('tracking', pos, radius, d.coreRatio, { hp, maxHp: hp });
+    this.assignTrackingMotion(t);
+  }
+
+  private assignTrackingMotion(t: SphereTarget): void {
+    const d = this.config!.difficulty;
+    const pool = this.trackingPatterns().filter((p) => p !== this.lastTrackingPattern && p !== t.motion?.pattern);
+    const list = pool.length ? pool : this.trackingPatterns();
+    const pattern = list[Math.floor(Math.random() * list.length)];
+    this.lastTrackingPattern = pattern;
+
+    const v = 2.7 * d.speedMult * (1 + 0.35 * this.progress());
+    const m: TrackingMotion = {
+      pattern,
+      phaseT: 0,
+      center: new THREE.Vector3(),
+      ax: 0,
+      ay: 0,
+      az: 0,
+      freqBase: 0,
+      dirSign: 1,
+      nextFlipAt: this.clock + rand(0.7, 1.5) / d.spawnRateMult,
+      flipChance: clamp(0.12 + 0.22 * (d.spawnRateMult - 1), 0.08, 0.6),
+      nextSwitchAt: this.clock + clamp(4.2 / d.spawnRateMult, 1.9, 5.4) * rand(0.85, 1.15),
+      vx: 0,
+      vy: 0,
+      tgtX: t.pos.x,
+      tgtY: t.pos.y,
+      nextRetarget: this.clock,
+    };
+
+    // offset at phase 0 so pattern switches are continuous
+    let offX = 0;
+    let offY = 0;
+    let offZ = 0;
+    if (pattern === 'horizontal') {
+      m.ax = 7.5;
+      m.freqBase = 1 / m.ax;
+      offX = 0;
+    } else if (pattern === 'vertical') {
+      m.ay = 2.0;
+      m.freqBase = 1 / m.ay;
+      offX = 0.9 * Math.sin(1.2);
+      offY = 0;
+    } else if (pattern === 'diagonal') {
+      m.ax = 5.2;
+      m.ay = 1.85;
+      m.freqBase = 1 / Math.sqrt((m.ax * m.ax + m.ay * m.ay) / 2);
+      offY = m.ay * Math.sin(0.6);
+    } else if (pattern === 'circle') {
+      m.ax = 5.2;
+      m.ay = 2.0;
+      m.az = 0.7;
+      m.freqBase = 1 / Math.sqrt((m.ax * m.ax + m.ay * m.ay) / 2);
+      offX = m.ax;
+    } else if (pattern === 'figure8') {
+      m.ax = 5.2;
+      m.ay = 0.95;
+      m.az = 0.5;
+      m.freqBase = 1 / Math.sqrt((m.ax * m.ax + 4 * m.ay * m.ay) / 2);
+      offZ = m.az;
+    }
+
+    if (pattern === 'evasive') {
+      m.center.set(clamp(t.pos.x, -10.5, 10.5), clamp(t.pos.y, 2.1, 5.8), clamp(t.pos.z, -25, -11));
+      t.pos.copy(m.center);
+      // initial steering direction
+      const ang = Math.random() * Math.PI * 2;
+      m.vx = Math.cos(ang) * v;
+      m.vy = Math.sin(ang) * v;
+      t.motion = m;
+      t.motion.pattern = 'evasive';
+      (t.motion as TrackingMotion).tgtX = clamp(t.pos.x + Math.cos(ang) * 5, -10.5, 10.5);
+      (t.motion as TrackingMotion).tgtY = clamp(t.pos.y + Math.sin(ang) * 3, 2.1, 5.8);
+      t.motion.nextRetarget = this.clock + rand(0.3, 0.7) / d.spawnRateMult;
+      return;
+    }
+
+    // continuity: centre = current position - offset at phase 0, clamped into feasible bounds
+    const minCx = -11.6 + m.ax;
+    const maxCx = 11.6 - m.ax;
+    const minCy = 1.8 + m.ay;
+    const maxCy = 6.2 - m.ay;
+    const cx = clamp(t.pos.x - offX, minCx, maxCx);
+    const cy = clamp(t.pos.y - offY, minCy, maxCy);
+    const cz = clamp(t.pos.z - offZ, -25.2, -10.8 - m.az);
+    m.center.set(cx, cy, cz);
+    t.motion = m;
+    this.evalTracking(m, t.pos);
+  }
+
+  private evalTracking(m: TrackingMotion, out: THREE.Vector3): void {
+    const ph = m.phaseT;
+    const c = m.center;
+    switch (m.pattern) {
+      case 'horizontal':
+        out.set(c.x + m.ax * Math.sin(ph), c.y, c.z);
+        break;
+      case 'vertical':
+        out.set(c.x + 0.9 * Math.sin(ph * 0.5 + 1.2), c.y + m.ay * Math.sin(ph), c.z);
+        break;
+      case 'diagonal':
+        out.set(c.x + m.ax * Math.sin(ph), c.y + m.ay * Math.sin(ph + 0.6), c.z);
+        break;
+      case 'circle':
+        out.set(c.x + m.ax * Math.cos(ph), c.y + m.ay * Math.sin(ph), c.z + m.az * Math.sin(ph * 0.5));
+        break;
+      case 'figure8':
+        out.set(c.x + m.ax * Math.sin(ph), c.y + m.ay * Math.sin(2 * ph), c.z + m.az * Math.cos(ph * 0.5));
+        break;
+      default:
+        break;
+    }
+  }
+
+  private updateTrackingTarget(t: SphereTarget, dt: number): void {
+    const m = t.motion;
+    if (!m) return;
+    const d = this.config!.difficulty;
+    const v = 2.7 * d.speedMult * (1 + 0.35 * this.progress());
+
+    if (m.pattern === 'evasive') {
+      if (this.clock >= m.nextRetarget) {
+        m.tgtX = rand(-10.3, 10.3);
+        m.tgtY = rand(2.1, 5.8);
+        m.nextRetarget = this.clock + rand(0.32, 0.8) / d.spawnRateMult;
+      }
+      const dx = m.tgtX - t.pos.x;
+      const dy = m.tgtY - t.pos.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const speed = v * 1.08;
+      const desX = (dx / dist) * speed;
+      const desY = (dy / dist) * speed;
+      const k = 1 - Math.exp(-5.5 * dt);
+      m.vx += (desX - m.vx) * k;
+      m.vy += (desY - m.vy) * k;
+      t.pos.x = clamp(t.pos.x + m.vx * dt, -11.8, 11.8);
+      t.pos.y = clamp(t.pos.y + m.vy * dt, 1.75, 6.3);
+      t.pos.z = m.center.z + Math.sin(this.clock * 0.7) * 1.1;
+      m.phaseT += dt;
+      return;
+    }
+
+    if (this.clock >= m.nextFlipAt) {
+      m.nextFlipAt = this.clock + rand(1.0, 2.1) / d.spawnRateMult;
+      if (Math.random() < m.flipChance) m.dirSign *= -1;
+    }
+    if (this.clock >= m.nextSwitchAt) {
+      this.assignTrackingMotion(t);
+      return;
+    }
+    m.phaseT += dt * m.freqBase * v * m.dirSign;
+    this.evalTracking(m, t.pos);
+  }
+
+  /* ---------------- Reaction ---------------- */
+
+  private updateReaction(): void {
+    const r = this.reaction;
+    const d = this.config!.difficulty;
+    if (r.waiting && this.clock >= r.nextAt) {
+      const timeout = clamp(1.75 / d.spawnRateMult, 0.85, 2.25) * (1 - 0.12 * r.adapt);
+      const radius = 0.47 * d.sizeMult * (1 - 0.07 * r.adapt);
+      const pos = this.pickTargetPos({ minAimDeg: 7, minSepDeg: 0 });
+      const t = this.createSphereTarget('reaction', pos, radius, d.coreRatio, { hasExpiry: true, expireAt: this.clock + timeout, lifetime: timeout });
+      r.waiting = false;
+      r.targetUp = true;
+      void t;
+      audio.ping();
+      this.emitHud(true);
+    }
+  }
+
+  private onReactionKilled(rtMs: number): void {
+    const r = this.reaction;
+    const d = this.config!.difficulty;
+    r.targetUp = false;
+    r.lastReaction = rtMs;
+    r.recent.push(rtMs);
+    if (r.recent.length > 5) r.recent.shift();
+    if (r.recent.length >= 3) {
+      const avg = r.recent.reduce((a, b) => a + b, 0) / r.recent.length;
+      if (avg < 390) r.adapt = Math.min(1, r.adapt + 0.22);
+      else if (avg > 650) r.adapt = Math.max(0, r.adapt - 0.12);
+    }
+    r.waiting = true;
+    r.nextAt = this.clock + (rand(0.48, 1.3) / d.spawnRateMult) * (1 - 0.2 * r.adapt);
+    this.emitHud(true);
+  }
+
+  /* ---------------- Flick ---------------- */
+
+  private spawnFlickTarget(): void {
+    const d = this.config!.difficulty;
+    const p = this.progress();
+    const radius = 0.46 * d.sizeMult * (1 - 0.12 * p);
+    const lifetime = clamp(1.6 / (0.72 + 0.28 * d.spawnRateMult), 1.0, 1.8) * (1 - 0.12 * p);
+    const prev = this.flick.prevDir;
+    const pos = this.pickTargetPos({ minAimDeg: 9, minSepDeg: 0, avoidDir: prev, minAvoidDeg: 16 });
+    const dir = new THREE.Vector3().subVectors(pos, SPAWN_EYE).normalize();
+    const entryAngle = prev ? THREE.MathUtils.radToDeg(Math.acos(clamp(prev.dot(dir), -1, 1))) : 0;
+    this.createSphereTarget('flick', pos, radius, d.coreRatio, { hasExpiry: true, expireAt: this.clock + lifetime, lifetime, dir, entryAngle });
+    this.flick.prevDir = dir;
+  }
+
+  /* ---------------- Bot Arena ---------------- */
+
+  private botsDesired(): number {
+    const d = this.config!.difficulty;
+    const base = clamp(Math.round(d.count * 0.75), 2, 6);
+    return Math.min(6, base + (this.progress() >= 0.7 && base < 6 ? 1 : 0));
+  }
+
+  private rollBotVariant(): BotVariant {
+    const p = this.progress();
+    const d = this.config!.difficulty;
+    let wStat: number;
+    let wStrafe: number;
+    let wAggr: number;
+    if (p < 0.25) {
+      wStat = 0.5;
+      wStrafe = 0.5;
+      wAggr = 0;
+    } else if (p < 0.6) {
+      wStat = 0.25;
+      wStrafe = 0.5;
+      wAggr = 0.25;
+    } else {
+      wStat = 0.1;
+      wStrafe = 0.45;
+      wAggr = 0.45;
+    }
+    if (d.botDifficulty < 0.8) {
+      wAggr *= 0.3;
+      wStat *= 1.25;
+    } else if (d.botDifficulty >= 2.2) {
+      wAggr *= 1.4;
+    } else if (d.botDifficulty >= 1.2) {
+      wAggr *= 1.15;
+    }
+    // avoid all-aggressive early chaos: if no aggressive available, weights stay 0
+    const total = wStat + wStrafe + wAggr;
+    const r = Math.random() * total;
+    if (r < wStat) return 'stationary';
+    if (r < wStat + wStrafe) return 'strafer';
+    return 'aggressive';
+  }
+
+  private spawnBot(startDelay = 0): void {
+    const d = this.config!.difficulty;
+    const p = this.progress();
+    const variant = this.rollBotVariant();
+
+    let bx = 0;
+    let bz = -15;
+    for (let attempt = 0; attempt < 16; attempt++) {
+      bx = rand(-12.6, 12.6);
+      bz = rand(-27, -8);
+      let ok = true;
+      for (const o of this.bots) {
+        if (Math.hypot(o.pos.x - bx, o.pos.z - bz) < 2.8) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) break;
+    }
+
+    const hpMult = variant === 'aggressive' ? 1.12 : variant === 'stationary' ? 0.9 : 1.0;
+    const hp = (85 + 25 * d.botDifficulty) * hpMult * (1 + 0.15 * p);
+    const speed = (variant === 'strafer' ? 2.45 : variant === 'aggressive' ? 3.0 : 0) * d.speedMult * (1 + 0.3 * p);
+    const turnInterval =
+      variant === 'strafer'
+        ? Math.max(0.28, (rand(0.7, 1.45) / d.spawnRateMult) * (1 - 0.25 * p))
+        : variant === 'aggressive'
+          ? Math.max(0.17, (rand(0.35, 0.9) / d.spawnRateMult) * (1 - 0.25 * p))
+          : 1;
+    const visual = createBotVisual(variant);
+    const accent = visual.hpMat.color.getHex();
+    this.scene.add(visual.group);
+    this.scene.add(visual.hpGroup);
+
+    const pos = new THREE.Vector3(bx, 0, bz);
+    const dx = this.player.pos.x - bx;
+    const dz = this.player.pos.z - bz;
+    const yaw = Math.atan2(dx, dz);
+
+    visual.group.position.copy(pos);
+    visual.group.rotation.y = yaw;
+    visual.group.scale.setScalar(0.6);
+    visual.group.visible = startDelay <= 0;
+    visual.hpGroup.visible = false;
+    visual.hpGroup.position.set(bx, 2.36, bz);
+    visual.hpFill.scale.x = 1;
+
+    const b: BotEntity = {
+      id: this.nextId++,
+      variant,
+      accent,
+      pos,
+      visual,
+      hp,
+      maxHp: hp,
+      headR: 0.25 * (0.8 + 0.2 * d.sizeMult),
+      spawnTime: this.elapsed,
+      bornAt: this.clock + startDelay,
+      yaw,
+      strafeDir: Math.random() < 0.5 ? 1 : -1,
+      speed,
+      turnInterval,
+      nextTurnAt: this.clock + rand(0.2, 0.8) / d.spawnRateMult + startDelay,
+      nextJumpAt: this.clock + rand(1.6, 3.4) + startDelay,
+      tgtX: bx,
+      tgtZ: bz,
+      vy: 0,
+      jumping: false,
+      walkT: Math.random() * 6,
+      seed: Math.random() * Math.PI * 2,
+      hitFlash: 0,
+      dead: false,
+    };
+    this.bots.push(b);
+  }
+
+  private updateBots(dt: number): void {
+    // pending respawns
+    for (let i = this.pendingBots.length - 1; i >= 0; i--) {
+      if (this.clock >= this.pendingBots[i].at) {
+        this.pendingBots.splice(i, 1);
+        this.spawnBot();
+      }
+    }
+    const desired = this.botsDesired();
+    let guard = 0;
+    while (this.bots.length + this.pendingBots.length < desired && guard++ < 8) {
+      this.spawnBot();
+    }
+    for (const b of this.bots) this.updateBot(b, dt);
+  }
+
+  private updateBot(b: BotEntity, dt: number): void {
+    const d = this.config!.difficulty;
+    const px = this.player.pos.x;
+    const pz = this.player.pos.z;
+    const dx = px - b.pos.x;
+    const dz = pz - b.pos.z;
+    const dist = Math.hypot(dx, dz) || 1;
+    const dirx = dx / dist;
+    const dirz = dz / dist;
+    const yawTarget = Math.atan2(dx, dz);
+
+    let moving = false;
+    const age = this.clock - b.bornAt;
+    const active = age >= 0;
+
+    if (b.variant === 'strafer' || b.variant === 'aggressive') {
+      // smooth face-player yaw
+      let dy = yawTarget - b.yaw;
+      while (dy > Math.PI) dy -= Math.PI * 2;
+      while (dy < -Math.PI) dy += Math.PI * 2;
+      b.yaw += dy * (1 - Math.exp(-10 * dt));
+
+      if (active) {
+        if (b.variant === 'strafer') {
+          if (this.clock >= b.nextTurnAt) {
+            b.nextTurnAt = this.clock + b.turnInterval * rand(0.7, 1.3);
+            if (Math.random() < 0.62) b.strafeDir *= -1;
+          }
+          const perpX = -dirz * b.strafeDir;
+          const perpZ = dirx * b.strafeDir;
+          b.pos.x += perpX * b.speed * dt;
+          b.pos.z += (perpZ - 0.06) * b.speed * dt;
+          moving = true;
+        } else {
+          if (this.clock >= b.nextTurnAt || Math.hypot(b.tgtX - b.pos.x, b.tgtZ - b.pos.z) < 0.45) {
+            b.nextTurnAt = this.clock + b.turnInterval * rand(0.65, 1.25);
+            const ang = Math.atan2(b.pos.z - pz, b.pos.x - px) + rand(-0.95, 0.95);
+            const rad = rand(9.0, 16.0);
+            b.tgtX = clamp(px + Math.cos(ang) * rad, -13.2, 13.2);
+            b.tgtZ = clamp(pz + Math.sin(ang) * rad, -28.0, -6.2);
+          }
+          const tx = b.tgtX - b.pos.x;
+          const tz = b.tgtZ - b.pos.z;
+          const td = Math.hypot(tx, tz) || 1;
+          b.pos.x += (tx / td) * b.speed * dt;
+          b.pos.z += (tz / td) * b.speed * dt;
+          moving = true;
+        }
+
+        // bounds
+        if (b.pos.x < -13.8) {
+          b.pos.x = -13.8;
+          if (b.strafeDir < 0) b.strafeDir = 1;
+          if (b.variant === 'aggressive') b.nextTurnAt = Math.min(b.nextTurnAt, this.clock);
+        }
+        if (b.pos.x > 13.8) {
+          b.pos.x = 13.8;
+          if (b.strafeDir > 0) b.strafeDir = -1;
+          if (b.variant === 'aggressive') b.nextTurnAt = Math.min(b.nextTurnAt, this.clock);
+        }
+        b.pos.z = clamp(b.pos.z, -28.5, -6.0);
+
+        // jumping
+        if (!b.jumping && this.clock >= b.nextJumpAt) {
+          b.jumping = true;
+          b.vy = b.variant === 'aggressive' ? 6.1 : 5.5;
+          b.nextJumpAt =
+            this.clock + (b.variant === 'aggressive' ? rand(1.6, 3.2) : rand(2.2, 4.2)) / Math.sqrt(Math.max(0.4, d.spawnRateMult));
+        }
+      }
+    } else {
+      // stationary: slowly track the player
+      let dy = yawTarget - b.yaw;
+      while (dy > Math.PI) dy -= Math.PI * 2;
+      while (dy < -Math.PI) dy += Math.PI * 2;
+      b.yaw += dy * (1 - Math.exp(-3.5 * dt));
+    }
+
+    if (b.jumping) {
+      b.vy -= 19 * dt;
+      b.pos.y += b.vy * dt;
+      if (b.pos.y <= 0) {
+        b.pos.y = 0;
+        b.vy = 0;
+        b.jumping = false;
+      }
+    }
+
+    // visual sync
+    const v = b.visual;
+    v.group.visible = active;
+    v.group.position.copy(b.pos);
+    v.group.rotation.y = b.variant === 'stationary' && active ? b.yaw + Math.sin(this.clock * 0.9 + b.seed) * 0.1 : b.yaw;
+
+    b.hitFlash = Math.max(0, b.hitFlash - dt);
+    const k = clamp(age / 0.24, 0, 1);
+    v.group.scale.setScalar(0.6 + 0.4 * easeOutCubic(k) + b.hitFlash * 0.9);
+
+    if (moving && !b.jumping) {
+      b.walkT += dt * (6.4 + b.speed * 1.9);
+      const sw = Math.sin(b.walkT);
+      v.legL.rotation.x = sw * 0.62;
+      v.legR.rotation.x = -sw * 0.62;
+      v.armL.rotation.x = -sw * 0.42;
+      v.armR.rotation.x = sw * 0.42;
+      v.torso.position.y = 1.0 + Math.abs(Math.cos(b.walkT)) * 0.03;
+      v.torso.rotation.z = Math.sin(b.walkT) * 0.03;
+    } else if (b.jumping) {
+      const kk = Math.min(1, dt * 12);
+      v.legL.rotation.x += (-0.55 - v.legL.rotation.x) * kk;
+      v.legR.rotation.x += (0.35 - v.legR.rotation.x) * kk;
+      v.armL.rotation.x += (-0.9 - v.armL.rotation.x) * kk;
+      v.armR.rotation.x += (-0.9 - v.armR.rotation.x) * kk;
+      v.torso.position.y = 1.0;
+      v.torso.rotation.z *= 1 - kk;
+    } else {
+      const kk = Math.min(1, dt * 8);
+      v.legL.rotation.x += (0 - v.legL.rotation.x) * kk;
+      v.legR.rotation.x += (0 - v.legR.rotation.x) * kk;
+      v.armL.rotation.x += (Math.sin(this.clock * 1.3 + b.seed) * 0.05 - v.armL.rotation.x) * kk;
+      v.armR.rotation.x += (Math.sin(this.clock * 1.3 + b.seed + 1.4) * 0.05 - v.armR.rotation.x) * kk;
+      v.torso.position.y = 1.0 + Math.sin(this.clock * 1.8 + b.seed) * 0.012;
+      v.torso.rotation.z *= 1 - kk;
+    }
+
+    // health bar billboard
+    v.hpGroup.visible = active;
+    v.hpGroup.position.set(b.pos.x, b.pos.y + 2.36, b.pos.z);
+    v.hpGroup.quaternion.copy(this.camera.quaternion);
+  }
+
+  /* ---------------- Shared target visuals + expiry ---------------- */
+
+  private updateTargetVisuals(dt: number): void {
+    for (let i = this.targets.length - 1; i >= 0; i--) {
+      const t = this.targets[i];
+      if (!t.alive) continue;
+
+      if (t.hasExpiry && this.clock >= t.expireAt) {
+        this.onTargetExpire(t);
+        continue;
+      }
+
+      const v = t.visual;
+      const age = this.clock - t.bornAt;
+      const k = clamp(age / 0.16, 0, 1);
+      const pulse = 1 + Math.sin(this.clock * 5.2 + t.seed) * 0.045;
+      v.group.position.copy(t.pos);
+      v.group.scale.setScalar(t.radius * (0.35 + 0.65 * easeOutCubic(k)));
+
+      if (t.kind === 'grid') {
+        if (v.ringA) v.ringA.rotation.z += dt * 0.55;
+        if (v.ringB) v.ringB.rotation.z -= dt * 0.8;
+        v.core.scale.setScalar(t.coreRatio * pulse);
+      } else if (t.kind === 'precision') {
+        if (v.outer) {
+          v.outer.rotation.y += dt * 1.25;
+          v.outer.rotation.x = Math.sin(this.clock * 0.8 + t.seed) * 0.32;
+        }
+        if (v.ringA) v.ringA.rotation.z -= dt * 0.4;
+        v.core.scale.setScalar(t.coreRatio * (1 + Math.sin(this.clock * 6 + t.seed) * 0.07));
+      } else if (t.kind === 'tracking') {
+        if (v.ringA) v.ringA.rotation.z += dt * 0.5;
+        if (v.ringB) {
+          v.ringB.rotation.z += dt * 1.7;
+          v.ringB.rotation.x = 1.12 + Math.sin(this.clock * 0.9 + t.seed) * 0.28;
+        }
+        v.core.scale.setScalar(t.coreRatio * (1 + Math.sin(this.clock * 7 + t.seed) * 0.1));
+      } else if (t.kind === 'reaction') {
+        if (v.ringA) {
+          v.ringA.rotation.z += dt * 1.4;
+          v.ringA.scale.setScalar(1.2 + Math.sin(this.clock * 9 + t.seed) * 0.06);
+        }
+        v.core.scale.setScalar(t.coreRatio * (1 + Math.sin(this.clock * 8 + t.seed) * 0.09));
+      } else if (t.kind === 'flick') {
+        if (v.ringA) v.ringA.rotation.z += dt * 0.7;
+        if (v.timerRing) {
+          const p = clamp((this.clock - t.bornAt) / Math.max(0.01, t.lifetime), 0, 1);
+          v.timerRing.scale.setScalar(lerp(2.15, 1.06, p));
+          v.timerRing.rotation.z += dt * 1.2;
+        }
+        v.core.scale.setScalar(t.coreRatio * pulse);
+      }
+    }
+  }
+
+  private onTargetExpire(t: SphereTarget): void {
+    const mode = this.config!.mode;
+    if (mode === 'reaction') {
+      this.removeTarget(t);
+      const r = this.reaction;
+      r.targetUp = false;
+      r.waiting = true;
+      this.stats.expired += 1;
+      this.stats.combo = 0;
+      r.adapt = Math.max(0, r.adapt - 0.08);
+      r.nextAt = this.clock + (rand(0.5, 1.15) / this.config!.difficulty.spawnRateMult) * (1 - 0.12 * r.adapt);
+      this.hudFx.toast('TOO SLOW', 'warn');
+      if (this.settings.hitSounds) audio.miss();
+      this.emitHud(true);
+    } else if (mode === 'flick') {
+      this.removeTarget(t);
+      this.stats.expired += 1;
+      this.stats.combo = 0;
+      this.flick.nextAt = this.clock + 0.16;
+      this.hudFx.toast('EXPIRED', 'warn');
+      if (this.settings.hitSounds) audio.miss();
+      this.emitHud(true);
+    }
+  }
+
+  /* ================================================================ */
+  /* HUD                                                               */
+  /* ================================================================ */
+
+  private emitHud(force = false): void {
+    const now = performance.now();
+    if (!force && now - this.lastHudEmit < 80) return;
+    this.lastHudEmit = now;
+    if (!this.callbacks || !this.config) return;
+    const cfg = this.config;
+    const w = WEAPONS[this.currentWeapon];
+    const skin = getSkin(this.currentWeapon, this.skins[this.currentWeapon] ?? 'standard');
+    const samples = this.stats.reactionSamples;
+    const avg = samples.length ? samples.reduce((a, b) => a + b, 0) / samples.length : null;
+    const reloading = this.reloading.active && this.reloading.weapon === this.currentWeapon;
+    const reloadProgress = reloading ? clamp((this.clock - this.reloading.start) / this.reloading.duration, 0, 1) : 0;
+    const hud: HudState = {
+      phase: this.phase,
+      mode: cfg.mode,
+      difficultyName: cfg.difficulty.name,
+      custom: cfg.difficulty.custom,
+      duration: cfg.duration,
+      timeLeft: Math.max(0, cfg.duration - this.elapsed),
+      elapsed: this.elapsed,
+      score: Math.round(this.stats.score),
+      combo: this.stats.combo,
+      comboMult: this.comboMult(),
+      kills: this.stats.kills,
+      shots: this.stats.shots,
+      accuracy: this.stats.shots > 0 ? this.stats.hits / this.stats.shots : 0,
+      ammo: this.ammo[this.currentWeapon],
+      magSize: w.magSize,
+      reloading,
+      reloadProgress,
+      weapon: this.currentWeapon,
+      weaponName: w.name,
+      weaponSkin: skin.name,
+      reactionLast: this.reaction.lastReaction,
+      reactionAvg: avg,
+      scoped: this.scopeActive(),
+      adaptive: this.reaction.adapt,
+      fps: this.fps,
+    };
+    this.callbacks.onHud(hud);
+  }
+
+  /** Public getters used by HUD for quick lookups. */
+  get mode(): ModeId | null {
+    return this.config?.mode ?? null;
+  }
+
+  /** Expose combat context for the pause / debug overlay. */
+  getStatsSnapshot() {
+    return {
+      score: Math.round(this.stats.score),
+      kills: this.stats.kills,
+      shots: this.stats.shots,
+      accuracy: this.stats.shots ? this.stats.hits / this.stats.shots : 0,
+      timeLeft: this.config ? Math.max(0, this.config.duration - this.elapsed) : 0,
+    };
+  }
+}
+
+export type { CrosshairSettings };
