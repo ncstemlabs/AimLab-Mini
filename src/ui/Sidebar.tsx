@@ -1,4 +1,4 @@
-import { levelInfo, rankForLevel, resolveDifficulty, MODES, WEAPONS } from '../game/config';
+import { levelInfo, rankForLevel, resolveDifficulty, MODES, WEAPONS, isFixedLoadout, weaponForMode } from '../game/config';
 import type { Profile } from '../game/types';
 import { Icon, LogoMark } from './icons';
 import { sfx } from './shared';
@@ -81,7 +81,8 @@ export function Sidebar({ profile, screen, onNavigate }: { profile: Profile; scr
 
 export function HomeOverlay({ profile, onStart }: { profile: Profile; onStart: () => void }) {
   const mode = MODES[profile.selected.mode];
-  const weapon = WEAPONS[profile.selected.weapon];
+  const fixed = isFixedLoadout(profile.selected.mode);
+  const weapon = WEAPONS[weaponForMode(profile.selected.mode, profile.selected.weapon)];
   const diff = resolveDifficulty(profile.selected.difficulty, profile.selected.custom, profile.selected.mode);
   const best = profile.records.modes[profile.selected.mode];
   return (
@@ -113,9 +114,9 @@ export function HomeOverlay({ profile, onStart }: { profile: Profile; onStart: (
         </div>
         <div className="deploy-meta">
           <div>
-            <span>WEAPON</span>
+            <span>{fixed ? 'LOADOUT' : 'WEAPON'}</span>
             <strong>{weapon.name}</strong>
-            <em>{weapon.role}</em>
+            <em>{fixed ? 'Unlimited ammo' : weapon.role}</em>
           </div>
           <div>
             <span>DIFFICULTY</span>

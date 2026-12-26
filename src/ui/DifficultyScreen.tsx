@@ -210,14 +210,14 @@ export function DifficultyScreen({ profile, updateProfile }: { profile: Profile;
               hint="Applies to every mode when Custom is active."
             />
             <Slider
-              label="Bot movement difficulty"
+              label="Bot combat difficulty"
               value={custom.botDifficulty}
               min={CUSTOM_LIMITS.botDifficulty.min}
               max={CUSTOM_LIMITS.botDifficulty.max}
               step={CUSTOM_LIMITS.botDifficulty.step}
               onChange={(v) => setCustom({ botDifficulty: v })}
               format={(v) => v.toFixed(2)}
-              hint="Bot health, aggression, strafing and reaction."
+              hint="Bot health, regeneration, movement, shot accuracy and fire rate."
             />
           </div>
           <div className="custom-summary">

@@ -72,14 +72,14 @@ function makeMats(skin: SkinDef) {
     roughness: skin.roughness,
     envMapIntensity: 0.9,
     emissive: skin.body,
-    emissiveIntensity: 0.22,
+    emissiveIntensity: 0.45,
   });
   const secondary = new THREE.MeshStandardMaterial({
     color: skin.secondary,
     metalness: Math.min(0.6, skin.metalness),
     roughness: 0.62,
     emissive: skin.secondary,
-    emissiveIntensity: 0.4,
+    emissiveIntensity: 0.6,
   });
   const accent = new THREE.MeshBasicMaterial({ color: skin.accent, toneMapped: false });
   return { body, secondary, accent };

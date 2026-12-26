@@ -9,8 +9,14 @@ export function Hud({ hud }: { hud: HudState | null }) {
   const timeLeft = Math.max(0, hud.timeLeft);
   const timePct = hud.duration > 0 ? (timeLeft / hud.duration) * 100 : 0;
   const lowTime = hud.phase === 'playing' && timeLeft <= 10.5;
-  const lowAmmo = hud.ammo <= Math.max(1, Math.ceil(hud.magSize * 0.2));
+  const infinite = hud.infiniteAmmo;
+  const lowAmmo = !infinite && hud.ammo <= Math.max(1, Math.ceil(hud.magSize * 0.2));
   const showCombo = hud.combo >= 2;
+  const showVitals = hud.mode === 'bots';
+  const downed = showVitals && hud.downSeconds > 0;
+  const healthPct = hud.maxHealth > 0 ? Math.max(0, Math.min(100, (hud.health / hud.maxHealth) * 100)) : 0;
+  const lowHealth = showVitals && !downed && hud.health <= hud.maxHealth * 0.35;
+  const slots = infinite ? [hud.weapon] : WEAPON_ORDER;
 
   return (
     <div className={`hud ${lowTime ? 'hud-lowtime' : ''}`}>
@@ -48,6 +54,22 @@ export function Hud({ hud }: { hud: HudState | null }) {
         </div>
       </div>
 
+      {showVitals && (
+        <div className={`hud-vitals ${lowHealth ? 'low' : ''} ${downed ? 'down' : ''}`}>
+          <div className="hud-vitals-head">
+            <span>HEALTH</span>
+            <b>
+              {downed ? 'DOWN' : Math.ceil(Math.max(0, hud.health))}
+              <em> / {hud.maxHealth}</em>
+            </b>
+          </div>
+          <div className="hud-vitals-bar">
+            <div style={{ width: `${downed ? 0 : healthPct}%` }} />
+          </div>
+          <div className="hud-vitals-note">Bots regen HP if left alive. A glowing muzzle means a shot is coming.</div>
+        </div>
+      )}
+
       {hud.mode === 'reaction' && (
         <div className="hud-reactive">
           <div className="hud-reactive-item">
@@ -67,19 +89,28 @@ export function Hud({ hud }: { hud: HudState | null }) {
         </div>
       )}
 
+      {downed && (
+        <div className="hud-down">
+          <div className="hud-down-title">DOWNED</div>
+          <div className="hud-down-sub">REDEPLOYING IN {Math.max(0, hud.downSeconds).toFixed(1)}s</div>
+        </div>
+      )}
+
       <div className="hud-bottom">
         <div className={`hud-hint ${hud.elapsed > 14 ? 'faded' : ''}`}>
           <span><kbd>WASD</kbd> Move</span>
           <span><kbd>SPACE</kbd> Jump</span>
-          <span><kbd>R</kbd> Reload</span>
+          {!infinite && <span><kbd>R</kbd> Reload</span>}
           <span><kbd>RMB</kbd> Aim</span>
-          <span><kbd>1–5</kbd> Weapons</span>
+          {!infinite && <span><kbd>1–5</kbd> Weapons</span>}
+          {infinite && <span className="hud-hint-flag">∞ Unlimited ammo</span>}
           <span><kbd>ESC</kbd> Pause</span>
         </div>
 
         <div className="hud-weapon">
           <div className="hud-slots">
-            {WEAPON_ORDER.map((id) => (
+            {infinite && <span className="hud-loadout-tag">FIXED LOADOUT</span>}
+            {slots.map((id) => (
               <div key={id} className={`hud-slot ${id === hud.weapon ? 'active' : ''}`}>
                 <i>{WEAPONS[id].slot}</i>
                 <span>{WEAPONS[id].name.slice(0, 3).toUpperCase()}</span>
@@ -89,8 +120,8 @@ export function Hud({ hud }: { hud: HudState | null }) {
 
           <div className="hud-ammo-row">
             <div className="hud-ammo">
-              <span className={`ammo-mag ${lowAmmo ? 'low' : ''}`}>{hud.ammo}</span>
-              <span className="ammo-res">/ {hud.magSize}</span>
+              <span className={`ammo-mag ${lowAmmo ? 'low' : ''} ${infinite ? 'infinite' : ''}`}>{infinite ? '∞' : hud.ammo}</span>
+              <span className="ammo-res">{infinite ? 'AMMO' : `/ ${hud.magSize}`}</span>
             </div>
             <div className="hud-weapon-info">
               <div className="hud-wname" key={hud.weapon}>
@@ -102,7 +133,7 @@ export function Hud({ hud }: { hud: HudState | null }) {
             </div>
           </div>
 
-          {hud.reloading && (
+          {!infinite && hud.reloading && (
             <div className="hud-reload">
               <div className="hud-reload-bar">
                 <div style={{ width: `${Math.round(hud.reloadProgress * 100)}%` }} />
@@ -110,7 +141,7 @@ export function Hud({ hud }: { hud: HudState | null }) {
               <span>RELOADING</span>
             </div>
           )}
-          {!hud.reloading && hud.ammo === 0 && <div className="hud-reload empty">EMPTY · PRESS R</div>}
+          {!infinite && !hud.reloading && hud.ammo === 0 && <div className="hud-reload empty">EMPTY · PRESS R</div>}
         </div>
       </div>
     </div>

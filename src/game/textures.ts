@@ -12,14 +12,14 @@ function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingCo
 export function makeFloorTexture(): THREE.CanvasTexture {
   const [c, ctx] = makeCanvas(1024, 1024);
   // tile represents 10 x 10 metres
-  ctx.fillStyle = '#0b0e13';
+  ctx.fillStyle = '#1b2434';
   ctx.fillRect(0, 0, 1024, 1024);
 
   // subtle plate variation
   for (let i = 0; i < 90; i++) {
     const x = Math.floor(Math.random() * 8) * 128;
     const y = Math.floor(Math.random() * 8) * 128;
-    ctx.fillStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.012)' : 'rgba(0,0,0,0.10)';
+    ctx.fillStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.12)';
     ctx.fillRect(x, y, 128, 128);
   }
 
@@ -27,8 +27,8 @@ export function makeFloorTexture(): THREE.CanvasTexture {
   for (let i = 0; i <= 10; i++) {
     const p = i * 102.4;
     const major = i === 0 || i === 10;
-    ctx.strokeStyle = major ? 'rgba(110,160,235,0.24)' : 'rgba(95,130,185,0.11)';
-    ctx.lineWidth = major ? 2.5 : 1;
+    ctx.strokeStyle = major ? 'rgba(140,185,255,0.5)' : 'rgba(120,160,225,0.22)';
+    ctx.lineWidth = major ? 3 : 1.5;
     ctx.beginPath();
     ctx.moveTo(p, 0);
     ctx.lineTo(p, 1024);
@@ -40,10 +40,10 @@ export function makeFloorTexture(): THREE.CanvasTexture {
   }
 
   // tiny corner markers
-  ctx.fillStyle = 'rgba(120,170,255,0.22)';
+  ctx.fillStyle = 'rgba(150,195,255,0.4)';
   for (let x = 0; x <= 10; x++) {
     for (let y = 0; y <= 10; y++) {
-      ctx.fillRect(x * 102.4 - 2, y * 102.4 - 2, 4, 4);
+      ctx.fillRect(x * 102.4 - 2.5, y * 102.4 - 2.5, 5, 5);
     }
   }
 
@@ -58,13 +58,13 @@ export function makeFloorTexture(): THREE.CanvasTexture {
 export function makeScreenTexture(): THREE.CanvasTexture {
   const [c, ctx] = makeCanvas(2048, 768);
   const g = ctx.createLinearGradient(0, 0, 0, 768);
-  g.addColorStop(0, '#0c1420');
-  g.addColorStop(1, '#070b12');
+  g.addColorStop(0, '#16263f');
+  g.addColorStop(1, '#0c1524');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 2048, 768);
 
   // faint grid
-  ctx.strokeStyle = 'rgba(90,140,220,0.09)';
+  ctx.strokeStyle = 'rgba(120,170,250,0.16)';
   ctx.lineWidth = 1;
   for (let x = 0; x <= 2048; x += 64) {
     ctx.beginPath();

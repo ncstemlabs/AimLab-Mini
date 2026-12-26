@@ -5,8 +5,10 @@ import {
   WEAPON_ORDER,
   getSkin,
   hexToCss,
+  isFixedLoadout,
   isSkinUnlocked,
   levelInfo,
+  weaponForMode,
 } from '../game/config';
 import type { Profile, WeaponId } from '../game/types';
 import { Icon, ModeIcon } from './icons';
@@ -145,6 +147,7 @@ export function Loadout({ profile, updateProfile }: { profile: Profile; updatePr
   const equippedSkinId = profile.skins[viewWeapon] ?? 'standard';
   const skin = getSkin(viewWeapon, equippedSkinId);
   const isStarting = profile.selected.weapon === viewWeapon;
+  const trackingMode = isFixedLoadout(profile.selected.mode);
 
   const statRows: { label: string; value: number; accent?: boolean }[] = [
     { label: 'Damage', value: w.stats.damage },
@@ -160,11 +163,11 @@ export function Loadout({ profile, updateProfile }: { profile: Profile; updatePr
         <div>
           <div className="eyebrow">WEAPON LOADOUT</div>
           <h1 className="screen-title">Choose your hardware</h1>
-          <p className="screen-sub">Five weapons with real differences in rate of fire, recoil, spread and damage. Switch mid-session with 1–5 or the mouse wheel.</p>
+          <p className="screen-sub">Five weapons with real differences in rate of fire, recoil, spread and damage. Switch mid-session with 1–5 or the mouse wheel. Tracking mode always deploys you with the Spectre and unlimited ammo.</p>
         </div>
         <div className="mode-summary-chip">
-          <span>STARTING WEAPON</span>
-          <strong>{WEAPONS[profile.selected.weapon].name}</strong>
+          <span>{trackingMode ? 'TRACKING LOADOUT' : 'STARTING WEAPON'}</span>
+          <strong>{WEAPONS[weaponForMode(profile.selected.mode, profile.selected.weapon)].name}{trackingMode ? ' · ∞' : ''}</strong>
         </div>
       </header>
 
@@ -328,7 +331,11 @@ export function Loadout({ profile, updateProfile }: { profile: Profile; updatePr
               <Icon name={isStarting ? 'check' : 'target'} size={18} />
               <span>{isStarting ? 'CURRENT STARTING WEAPON' : 'SET AS STARTING WEAPON'}</span>
             </button>
-            <span className="weapon-actions-note">All five weapons stay available in-session. Press 1–5 or scroll to switch instantly.</span>
+            <span className="weapon-actions-note">
+              {trackingMode
+                ? 'Tracking mode fixes your loadout to the Spectre with unlimited ammo. Pick another mode to use your starting weapon with 1–5 switching.'
+                : 'All five weapons stay available in-session. Press 1–5 or scroll to switch instantly.'}
+            </span>
           </div>
         </div>
       </div>

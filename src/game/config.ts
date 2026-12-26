@@ -55,10 +55,10 @@ export const MODES: Record<ModeId, ModeDef> = {
     name: 'Tracking',
     tagline: 'Sticky aim under pressure.',
     description:
-      'Keep your crosshair glued to a moving target. Motion shifts from clean lines to curves and evasive paths. Damage becomes score.',
+      'Keep your crosshair glued to a moving target. You get the Spectre with unlimited ammo: no reloads and no weapon swaps. Motion shifts from clean lines to curves and evasive paths. Damage becomes score.',
     duration: 60,
     accent: '#ff8a3d',
-    tips: ['Every connecting shot builds score and combo', 'Core hits deal bonus damage', 'Patterns turn evasive as time runs out'],
+    tips: ['Fixed loadout: Spectre with unlimited ammo', 'Every connecting shot builds score and combo', 'Core hits deal bonus damage'],
     expectedKpm: 6,
     expectedCombo: 26,
   },
@@ -91,10 +91,10 @@ export const MODES: Record<ModeId, ModeDef> = {
     name: 'Bot Arena',
     tagline: 'Full combat simulation.',
     description:
-      'Eliminate strafing, jumping and aggressive training bots with real weapon damage. Bots get faster, tougher and smarter over the session.',
+      'Eliminate strafing, jumping and aggressive training bots with real weapon damage. Bots regenerate health and shoot back after a short charge-up. Stay moving and finish them quickly.',
     duration: 90,
     accent: '#ff6b4a',
-    tips: ['Weapon damage now matters', 'Headshots deal bonus damage', 'Aggressive bots close distance and jump'],
+    tips: ['Bots regenerate health when left alive', 'Bots telegraph shots: strafe or jump to dodge', 'Headshots deal bonus damage'],
     expectedKpm: 14,
     expectedCombo: 7,
   },
@@ -136,6 +136,24 @@ function makeSkins(standardName: string, base: SkinBase, extra: SkinExtra[]): Sk
 }
 
 export const WEAPON_ORDER: WeaponId[] = ['phantom', 'vandal', 'sheriff', 'spectre', 'marshal'];
+
+/** Modes with a fixed loadout ignore the selected starting weapon. */
+export interface FixedLoadout {
+  weapon: WeaponId;
+  infiniteAmmo: boolean;
+}
+export const FIXED_MODE_LOADOUT: Partial<Record<ModeId, FixedLoadout>> = {
+  tracking: { weapon: 'spectre', infiniteAmmo: true },
+};
+export function isFixedLoadout(mode: ModeId): boolean {
+  return !!FIXED_MODE_LOADOUT[mode];
+}
+export function weaponForMode(mode: ModeId, selected: WeaponId): WeaponId {
+  return FIXED_MODE_LOADOUT[mode]?.weapon ?? selected;
+}
+export function modeHasInfiniteAmmo(mode: ModeId): boolean {
+  return FIXED_MODE_LOADOUT[mode]?.infiniteAmmo === true;
+}
 
 export const WEAPONS: Record<WeaponId, WeaponDef> = {
   phantom: {
@@ -560,7 +578,7 @@ export const DEFAULT_SETTINGS: Settings = {
   sensitivity: 1.0,
   adsSensitivity: 1.0,
   fov: 80,
-  crosshair: { color: '#e9f2ff', length: 8, thickness: 2, gap: 4, dot: true },
+  crosshair: { color: '#e9f2ff', length: 10, thickness: 2, gap: 5, dot: true },
   hitSounds: true,
   screenShake: true,
   damageNumbers: true,

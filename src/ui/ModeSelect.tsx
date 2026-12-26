@@ -1,4 +1,4 @@
-import { MODES, MODE_ORDER, WEAPONS, resolveDifficulty } from '../game/config';
+import { MODES, MODE_ORDER, WEAPONS, isFixedLoadout, resolveDifficulty, weaponForMode } from '../game/config';
 import type { ModeId, Profile } from '../game/types';
 import { Icon, ModeIcon } from './icons';
 import { sfx } from './shared';
@@ -6,7 +6,8 @@ import { sfx } from './shared';
 export function ModeSelect({ profile, onSelectMode, onStart }: { profile: Profile; onSelectMode: (m: ModeId) => void; onStart: () => void }) {
   const selected = profile.selected.mode;
   const mode = MODES[selected];
-  const weapon = WEAPONS[profile.selected.weapon];
+  const fixed = isFixedLoadout(selected);
+  const weapon = WEAPONS[weaponForMode(selected, profile.selected.weapon)];
   const diff = resolveDifficulty(profile.selected.difficulty, profile.selected.custom, selected);
 
   return (
@@ -18,7 +19,7 @@ export function ModeSelect({ profile, onSelectMode, onStart }: { profile: Profil
           <p className="screen-sub">Six focused routines. Every one tracks accuracy, headshots, combo and speed.</p>
         </div>
         <div className="mode-summary-chip">
-          <span>LOADOUT</span>
+          <span>{fixed ? 'FIXED LOADOUT' : 'LOADOUT'}</span>
           <strong>
             {weapon.name} · {diff.name}
           </strong>
@@ -88,7 +89,7 @@ export function ModeSelect({ profile, onSelectMode, onStart }: { profile: Profil
           <div className="mode-detail-config">
             <span>{diff.name}</span>
             <span className="sep">/</span>
-            <span>{weapon.name}</span>
+            <span>{weapon.name}{fixed ? ' ∞' : ''}</span>
             <span className="sep">/</span>
             <span>{diff.duration}s</span>
           </div>

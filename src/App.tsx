@@ -2,8 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   MODES,
   MODE_ORDER,
+  WEAPONS,
   WEAPON_ORDER,
   clamp,
+  weaponForMode,
   levelInfo,
   rankForLevel,
   resolveDifficulty,
@@ -270,7 +272,7 @@ export default function App() {
     const config: SessionConfig = {
       mode,
       difficulty,
-      weapon: p.selected.weapon,
+      weapon: weaponForMode(mode, p.selected.weapon),
       skins: { ...p.skins },
       settings: p.settings,
       duration: difficulty.duration,
@@ -378,7 +380,7 @@ export default function App() {
                   </button>
                 </div>
                 <div className="lock-config">
-                  {curMode.name} · {curDiff.name} · {profile.selected.weapon.toUpperCase()} · {curDiff.duration}s
+                  {curMode.name} · {curDiff.name} · {WEAPONS[weaponForMode(profile.selected.mode, profile.selected.weapon)].name.toUpperCase()} · {curDiff.duration}s
                 </div>
               </div>
             </div>

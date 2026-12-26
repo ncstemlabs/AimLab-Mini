@@ -38,23 +38,25 @@ export function buildArena(scene: THREE.Scene): ArenaHandle {
 
   const floorMat = new THREE.MeshStandardMaterial({
     map: makeFloorTexture(),
-    roughness: 0.58,
-    metalness: 0.42,
-    color: 0xdfe6f0,
+    roughness: 0.55,
+    metalness: 0.32,
+    color: 0xffffff,
   });
   floorMat.map!.repeat.set(6.6, 7.6);
 
-  const wallMat = new THREE.MeshStandardMaterial({ color: 0x0c1017, roughness: 0.86, metalness: 0.18 });
-  const wallPanelA = new THREE.MeshStandardMaterial({ color: 0x10151d, roughness: 0.7, metalness: 0.32 });
-  const wallPanelB = new THREE.MeshStandardMaterial({ color: 0x0a0e14, roughness: 0.78, metalness: 0.25 });
-  const pillarMat = new THREE.MeshStandardMaterial({ color: 0x151a23, roughness: 0.55, metalness: 0.55 });
-  const beamMat = new THREE.MeshStandardMaterial({ color: 0x0a0d13, roughness: 0.8, metalness: 0.3 });
-  const trimMat = new THREE.MeshStandardMaterial({ color: 0x1c2330, roughness: 0.4, metalness: 0.7 });
+  const wallMat = new THREE.MeshStandardMaterial({ color: 0x223048, roughness: 0.86, metalness: 0.14 });
+  const wallPanelA = new THREE.MeshStandardMaterial({ color: 0x2b3c56, roughness: 0.68, metalness: 0.28 });
+  const wallPanelB = new THREE.MeshStandardMaterial({ color: 0x1e2a3c, roughness: 0.76, metalness: 0.22 });
+  const pillarMat = new THREE.MeshStandardMaterial({ color: 0x3a4b66, roughness: 0.52, metalness: 0.45 });
+  const beamMat = new THREE.MeshStandardMaterial({ color: 0x202b3d, roughness: 0.78, metalness: 0.26 });
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0x52678a, roughness: 0.38, metalness: 0.6 });
 
   const activeStrips: { mat: THREE.MeshBasicMaterial; base: number; phase: number; speed: number }[] = [];
   const strip = (color: number, opacity: number, speed = 0.8, phase = 0) => {
-    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity, toneMapped: false, depthWrite: false });
-    activeStrips.push({ mat, base: opacity, phase, speed });
+    // boost every light strip so the facility reads clearly
+    const o = Math.min(1, opacity * 1.4);
+    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: o, toneMapped: false, depthWrite: false });
+    activeStrips.push({ mat, base: o, phase, speed });
     return mat;
   };
 
@@ -65,9 +67,9 @@ export function buildArena(scene: THREE.Scene): ArenaHandle {
   group.add(floor);
 
   // Floor accent lines
-  const lineBlue = new THREE.MeshBasicMaterial({ color: 0x3f8cff, transparent: true, opacity: 0.55, toneMapped: false, depthWrite: false });
-  const lineBlueSoft = new THREE.MeshBasicMaterial({ color: 0x3f8cff, transparent: true, opacity: 0.22, toneMapped: false, depthWrite: false });
-  const lineWarm = new THREE.MeshBasicMaterial({ color: 0xff8a3d, transparent: true, opacity: 0.5, toneMapped: false, depthWrite: false });
+  const lineBlue = new THREE.MeshBasicMaterial({ color: 0x5aabff, transparent: true, opacity: 0.9, toneMapped: false, depthWrite: false });
+  const lineBlueSoft = new THREE.MeshBasicMaterial({ color: 0x5aabff, transparent: true, opacity: 0.42, toneMapped: false, depthWrite: false });
+  const lineWarm = new THREE.MeshBasicMaterial({ color: 0xff9a52, transparent: true, opacity: 0.85, toneMapped: false, depthWrite: false });
 
   // firing line
   group.add(box(28, 0.015, 0.075, lineBlue, 0, 0.012, -6.5));
@@ -82,7 +84,7 @@ export function buildArena(scene: THREE.Scene): ArenaHandle {
   group.add(box(1.1, 0.016, 1.1, lineWarm, 0, 0.013, -6.5));
 
   // player spawn ring
-  const ringMat = new THREE.MeshBasicMaterial({ color: 0x3f8cff, transparent: true, opacity: 0.5, toneMapped: false, depthWrite: false, side: THREE.DoubleSide });
+  const ringMat = new THREE.MeshBasicMaterial({ color: 0x5aabff, transparent: true, opacity: 0.8, toneMapped: false, depthWrite: false, side: THREE.DoubleSide });
   const ring1 = new THREE.Mesh(new THREE.RingGeometry(2.55, 2.62, 72), ringMat);
   ring1.rotation.x = -Math.PI / 2;
   ring1.position.set(0, 0.012, 8.2);
@@ -203,8 +205,8 @@ export function buildArena(scene: THREE.Scene): ArenaHandle {
     }
   }
   // ceiling light panels
-  const lightPanelMat = new THREE.MeshBasicMaterial({ color: 0xa9c6ff, transparent: true, opacity: 0.5, toneMapped: false, depthWrite: false });
-  activeStrips.push({ mat: lightPanelMat, base: 0.5, phase: 0.5, speed: 0.3 });
+  const lightPanelMat = new THREE.MeshBasicMaterial({ color: 0xbfd6ff, transparent: true, opacity: 0.85, toneMapped: false, depthWrite: false });
+  activeStrips.push({ mat: lightPanelMat, base: 0.85, phase: 0.5, speed: 0.3 });
   for (let i = 0; i < 7; i++) {
     const z = -42 + i * 8.5;
     for (const x of [-10.5, 0, 10.5]) {
@@ -213,32 +215,39 @@ export function buildArena(scene: THREE.Scene): ArenaHandle {
   }
 
   // ---------------- Lights ----------------
-  const hemi = new THREE.HemisphereLight(0x94b4e8, 0x0a0c11, 0.62);
+  const hemi = new THREE.HemisphereLight(0xa9c6f2, 0x1a2230, 1.2);
   group.add(hemi);
 
-  const sun = new THREE.DirectionalLight(0xd4e4ff, 1.35);
+  const sun = new THREE.DirectionalLight(0xe2edff, 2.1);
   sun.position.set(9, 24, 16);
   sun.target.position.set(0, 0, -16);
   group.add(sun);
   group.add(sun.target);
 
-  const key = new THREE.DirectionalLight(0x6fa4ff, 0.45);
+  const key = new THREE.DirectionalLight(0x86b6ff, 0.9);
   key.position.set(-12, 10, -30);
   key.target.position.set(0, 2, -6);
   group.add(key);
   group.add(key.target);
 
-  const pBlueL = new THREE.PointLight(0x3f8cff, 280, 58, 2);
+  // front fill from behind the player so the firing line, bots and floor stay visible
+  const fill = new THREE.DirectionalLight(0xbfd8ff, 0.7);
+  fill.position.set(0, 12, 20);
+  fill.target.position.set(0, 1.5, -16);
+  group.add(fill);
+  group.add(fill.target);
+
+  const pBlueL = new THREE.PointLight(0x4d98ff, 420, 62, 2);
   pBlueL.position.set(-17, 9, -22);
   group.add(pBlueL);
-  const pBlueR = new THREE.PointLight(0x3f8cff, 240, 58, 2);
+  const pBlueR = new THREE.PointLight(0x4d98ff, 360, 62, 2);
   pBlueR.position.set(17, 9, -34);
   group.add(pBlueR);
-  const pWarm = new THREE.PointLight(0xff8a3d, 150, 40, 2);
+  const pWarm = new THREE.PointLight(0xff9a52, 220, 44, 2);
   pWarm.position.set(0, 6.5, -41);
   group.add(pWarm);
-  const pTop = new THREE.PointLight(0xcfe2ff, 170, 46, 2);
-  pTop.position.set(0, 11.5, 2);
+  const pTop = new THREE.PointLight(0xdbe9ff, 280, 52, 2);
+  pTop.position.set(0, 11.5, 0);
   group.add(pTop);
 
   // ---------------- Dust motes ----------------
@@ -272,7 +281,7 @@ export function buildArena(scene: THREE.Scene): ArenaHandle {
     for (const s of activeStrips) {
       s.mat.opacity = s.base + Math.sin(time * s.speed + s.phase) * s.base * 0.18;
     }
-    ringMat.opacity = 0.46 + Math.sin(time * 1.4) * 0.12;
+    ringMat.opacity = 0.72 + Math.sin(time * 1.4) * 0.14;
     const arr = dustGeo.attributes.position.array as Float32Array;
     for (let i = 0; i < dustCount; i++) {
       arr[i * 3] += Math.sin(time * 0.22 + dustSeed[i]) * dt * 0.16;

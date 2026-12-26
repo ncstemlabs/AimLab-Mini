@@ -22,6 +22,7 @@ class AudioEngine {
   private reloadHandle: SoundHandle | null = null;
   private volumes = { master: 0.8, weapons: 0.8, ui: 0.65, ambient: 0.45 };
   private lastShotAt: Partial<Record<GunKind, number>> = {};
+  private lastBotShotAt = 0;
   private activeVoices = 0;
 
   get ready(): boolean {
@@ -433,6 +434,39 @@ class AudioEngine {
     if (!this.ctx) return;
     const t = this.now;
     this.noiseBurst(t, 0.06, 0.12, { type: 'lowpass', freq: 420, freqEnd: 180, attack: 0.002 });
+  }
+
+  /** Distant bot blaster shot. */
+  botShot(): void {
+    if (!this.ctx) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastBotShotAt < 55) return;
+    this.lastBotShotAt = nowMs;
+    const t = this.now;
+    this.noiseBurst(t, 0.09, 0.3, { type: 'bandpass', freq: 1250, freqEnd: 480, q: 0.7 });
+    this.tone(t, 'square', 330, 110, 0.1, 0.18);
+    this.tone(t, 'sine', 140, 58, 0.12, 0.28);
+  }
+
+  /** Rising cue that plays while a bot charges a shot. */
+  botCharge(): void {
+    if (!this.ctx) return;
+    this.tone(this.now, 'sine', 620, 1280, 0.34, 0.06, this.weaponsBus, 0.1);
+  }
+
+  playerHurt(): void {
+    if (!this.ctx) return;
+    const t = this.now;
+    this.noiseBurst(t, 0.16, 0.46, { type: 'lowpass', freq: 520, freqEnd: 150 });
+    this.tone(t, 'sine', 132, 52, 0.2, 0.55);
+  }
+
+  playerDown(): void {
+    if (!this.ctx) return;
+    const t = this.now;
+    this.tone(t, 'sawtooth', 240, 70, 0.5, 0.26, this.weaponsBus, 0.01);
+    this.tone(t + 0.06, 'sine', 110, 38, 0.62, 0.42, this.weaponsBus, 0.01);
+    this.noiseBurst(t, 0.4, 0.22, { type: 'lowpass', freq: 380, freqEnd: 120 });
   }
 
   /* ------------------------- UI ------------------------- */

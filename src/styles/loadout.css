@@ -130,8 +130,8 @@
   position: relative;
   padding: 18px 20px 15px;
   border-radius: 13px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.04) 0%, rgba(255, 255, 255, 0.012) 100%);
-  border: 1px solid var(--line);
+  background: linear-gradient(180deg, rgba(140, 178, 240, 0.14) 0%, rgba(52, 78, 122, 0.08) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   overflow: hidden;
 }
 .weapon-hero-glow {
@@ -157,9 +157,13 @@
 }
 .ws-svg .ws-body {
   fill: var(--w-body);
+  stroke: rgba(255, 255, 255, 0.3);
+  stroke-width: 1.4;
 }
 .ws-svg .ws-sec {
   fill: var(--w-sec);
+  stroke: rgba(255, 255, 255, 0.18);
+  stroke-width: 1.2;
 }
 .ws-svg .ws-acc {
   fill: var(--w-acc);

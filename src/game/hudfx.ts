@@ -14,14 +14,17 @@ export class HudFX {
   private toasts: HTMLDivElement;
   private countdownEl: HTMLDivElement;
   private countdownSub: HTMLDivElement;
+  private hurtEl: HTMLDivElement;
   private hmTimeout = 0;
   private missTimeout = 0;
+  private hurtTimeout = 0;
   private projected = new THREE.Vector3();
 
   constructor(container: HTMLElement) {
     this.layer = document.createElement('div');
     this.layer.className = 'fx-layer fx-hidden';
     this.layer.innerHTML = `
+      <div class="hurt-flash"></div>
       <div class="scope" aria-hidden="true">
         <div class="scope-mask"></div>
         <div class="scope-reticle">
@@ -54,11 +57,13 @@ export class HudFX {
     this.toasts = this.layer.querySelector('.toasts') as HTMLDivElement;
     this.countdownEl = this.layer.querySelector('.countdown') as HTMLDivElement;
     this.countdownSub = this.layer.querySelector('.cd-sub') as HTMLDivElement;
+    this.hurtEl = this.layer.querySelector('.hurt-flash') as HTMLDivElement;
   }
 
   destroy(): void {
     window.clearTimeout(this.hmTimeout);
     window.clearTimeout(this.missTimeout);
+    window.clearTimeout(this.hurtTimeout);
     this.layer.remove();
   }
 
@@ -66,8 +71,18 @@ export class HudFX {
     this.layer.classList.toggle('fx-hidden', !active);
     if (!active) {
       this.scope.classList.remove('on');
+      this.hurtEl.classList.remove('show');
       this.setCountdown(null);
     }
+  }
+
+  /** Red edge flash when the player takes damage. */
+  hurt(): void {
+    this.hurtEl.classList.remove('show');
+    void this.hurtEl.offsetWidth;
+    this.hurtEl.classList.add('show');
+    window.clearTimeout(this.hurtTimeout);
+    this.hurtTimeout = window.setTimeout(() => this.hurtEl.classList.remove('show'), 520);
   }
 
   applySettings(s: Settings): void {

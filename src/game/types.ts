@@ -135,6 +135,10 @@ export interface HudState {
   accuracy: number;
   ammo: number;
   magSize: number;
+  infiniteAmmo: boolean;
+  health: number;
+  maxHealth: number;
+  downSeconds: number;
   reloading: boolean;
   reloadProgress: number;
   weapon: WeaponId;

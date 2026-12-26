@@ -7,7 +7,9 @@ import {
   easeOutCubic,
   getSkin,
   lerp,
+  modeHasInfiniteAmmo,
   rand,
+  weaponForMode,
 } from './config';
 import type {
   CrosshairSettings,
@@ -39,6 +41,25 @@ const SPAWN_POINT = new THREE.Vector3(0, 0, 7.5);
 const SPAWN_EYE = new THREE.Vector3(0, EYE, 7.5);
 const BOUNDS = { xMin: -18, xMax: 18, zMin: -5.2, zMax: 11.5 };
 const BASE_SENS = 0.0022;
+/** Bot Arena balance: all combat tuning lives here. */
+const BOT_TUNING = {
+  playerHp: 100,
+  regenDelay: 2.4,
+  regenBaseRate: 0.1,
+  regenRatePerDifficulty: 0.04,
+  telegraph: 0.55,
+  downTime: 1.8,
+  downPenalty: 125,
+  redeployInvuln: 1.2,
+  startInvuln: 1.5,
+  firstShotDelay: [1.9, 3.4] as const,
+  hitChanceAggressive: 0.5,
+  hitChanceStrafer: 0.38,
+  damageAggressive: 9,
+  damageStrafer: 7,
+  shotGapAggressive: [2.4, 4.0] as const,
+  shotGapStrafer: [3.2, 5.2] as const,
+};
 
 const TRACERS: Record<WeaponId, { color: number; radius: number; life: number }> = {
   phantom: { color: 0x9fd0ff, radius: 0.009, life: 0.055 },
@@ -119,6 +140,10 @@ interface BotEntity {
   walkT: number;
   seed: number;
   hitFlash: number;
+  lastHitAt: number;
+  nextShotAt: number;
+  telegraphUntil: number;
+  chargeStart: number;
   dead: boolean;
 }
 
@@ -218,6 +243,7 @@ export class GameEngine {
     strafeInput: 0,
   };
   private jumpQueued = false;
+  private combat = { hp: BOT_TUNING.playerHp, maxHp: BOT_TUNING.playerHp, downUntil: 0, invulnUntil: 0 };
 
   // weapon state
   private currentWeapon: WeaponId = 'phantom';
@@ -286,15 +312,20 @@ export class GameEngine {
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 1.32;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x05070c);
-    this.scene.fog = new THREE.Fog(0x05070c, 40, 105);
+    this.scene.background = new THREE.Color(0x0a1220);
+    this.scene.fog = new THREE.Fog(0x0a1220, 55, 135);
 
     this.camera = new THREE.PerspectiveCamera(settings.fov, window.innerWidth / window.innerHeight, 0.02, 170);
     this.camera.rotation.order = 'YXZ';
     this.scene.add(this.camera);
+
+    // soft fill light rides with the camera so the viewmodel and close geometry stay readable
+    const fill = new THREE.PointLight(0xcfe2ff, 4.2, 3.4, 2);
+    fill.position.set(0.32, 0.16, 0.12);
+    this.camera.add(fill);
 
     this.arena = buildArena(this.scene);
     this.fx = new WorldFX(this.scene);
@@ -310,7 +341,8 @@ export class GameEngine {
       this.weaponRoot.add(m.group);
     });
     this.currentWeapon = 'phantom';
-    this.applyWeaponVisibility();
+    // no viewmodel on the menu backdrop; resetSession shows it when a session starts
+    this.applyWeaponVisibility(false);
 
     this.bindEvents();
     this.lastFrame = performance.now();
@@ -406,6 +438,9 @@ export class GameEngine {
       reloading: this.reloading.active,
       combo: this.stats.combo,
       locked: this.locked,
+      health: Math.round(this.combat.hp),
+      downed: this.isPlayerDowned(),
+      infiniteAmmo: this.isInfiniteAmmo(),
     };
   }
 
@@ -698,8 +733,9 @@ export class GameEngine {
     this.player.landKick = 0;
     this.player.strafeInput = 0;
     this.jumpQueued = false;
+    this.combat = { hp: BOT_TUNING.playerHp, maxHp: BOT_TUNING.playerHp, downUntil: 0, invulnUntil: 0 };
 
-    this.currentWeapon = this.config?.weapon ?? 'phantom';
+    this.currentWeapon = this.config ? weaponForMode(this.config.mode, this.config.weapon) : 'phantom';
     this.adsT = 0;
     this.raiseT = 1;
     this.kick = 0;
@@ -781,6 +817,9 @@ export class GameEngine {
   private startPlaying(): void {
     this.phase = 'playing';
     this.elapsed = 0;
+    this.combat.hp = this.combat.maxHp;
+    this.combat.downUntil = 0;
+    this.combat.invulnUntil = this.clock + BOT_TUNING.startInvuln;
     this.hudFx.setCountdown(null);
     this.initMode();
     this.emitPhase();
@@ -799,7 +838,7 @@ export class GameEngine {
     const samples = stats.reactionSamples;
     const avgReactionMs = samples.length ? samples.reduce((a, b) => a + b, 0) / samples.length : null;
     const weaponScores: Partial<Record<WeaponId, number>> = {};
-    let primaryWeapon: WeaponId = cfg.weapon;
+    let primaryWeapon: WeaponId = weaponForMode(cfg.mode, cfg.weapon);
     let bestW = -1;
     (Object.keys(stats.weaponScores) as WeaponId[]).forEach((wid) => {
       const v = stats.weaponScores[wid] ?? 0;
@@ -851,7 +890,7 @@ export class GameEngine {
       weaponShots,
       weaponHits,
       primaryWeapon,
-      startWeapon: cfg.weapon,
+      startWeapon: weaponForMode(cfg.mode, cfg.weapon),
       skinId: cfg.skins[primaryWeapon] ?? 'standard',
     };
 
@@ -927,14 +966,16 @@ export class GameEngine {
     }
 
     // playing
+    this.updatePlayerCombat();
+    const downed = this.isPlayerDowned();
     this.arena.update(dt, this.time);
     this.elapsed = Math.min(this.config!.duration, this.elapsed + dt);
-    this.updatePlayer(dt, true);
+    this.updatePlayer(dt, !downed);
     this.updateWeapon(dt, true);
     this.applyCamera(dt);
     this.updateWeaponPose(dt);
     this.updateMode(dt);
-    if (this.firing && WEAPONS[this.currentWeapon].auto) this.tryFire();
+    if (this.firing && WEAPONS[this.currentWeapon].auto && !this.isPlayerDowned()) this.tryFire();
     this.updateHudCrosshair();
     this.fx.update(dt, this.camera);
     this.emitHud(false);
@@ -1114,6 +1155,15 @@ export class GameEngine {
   /* Weapon state + viewmodel                                          */
   /* ================================================================ */
 
+  /** Modes with a fixed loadout hand out a weapon with bottomless magazines. */
+  private isInfiniteAmmo(): boolean {
+    return this.config ? modeHasInfiniteAmmo(this.config.mode) : false;
+  }
+
+  private isPlayerDowned(): boolean {
+    return this.config?.mode === 'bots' && this.phase === 'playing' && this.clock < this.combat.downUntil;
+  }
+
   private scopeActive(): boolean {
     if (!this.config) return false;
     const w = WEAPONS[this.currentWeapon];
@@ -1146,6 +1196,7 @@ export class GameEngine {
 
   private startReload(): void {
     if (this.phase !== 'playing') return;
+    if (this.isInfiniteAmmo()) return;
     const w = WEAPONS[this.currentWeapon];
     if (this.reloading.active) return;
     if (this.ammo[this.currentWeapon] >= w.magSize) return;
@@ -1170,6 +1221,7 @@ export class GameEngine {
   private switchWeapon(id: WeaponId): void {
     if (id === this.currentWeapon) return;
     if (this.phase !== 'playing' && this.phase !== 'countdown') return;
+    if (this.isInfiniteAmmo()) return;
     this.cancelReload();
     this.autoReloadAt = 0;
     this.currentWeapon = id;
@@ -1193,7 +1245,7 @@ export class GameEngine {
     const w = WEAPONS[this.currentWeapon];
     const reloadingThis = this.reloading.active && this.reloading.weapon === this.currentWeapon;
 
-    const adsTarget = this.mouseRight && !reloadingThis ? 1 : 0;
+    const adsTarget = this.mouseRight && !reloadingThis && !this.isPlayerDowned() ? 1 : 0;
     const adsRate = adsTarget > this.adsT ? 15 : 13;
     this.adsT += (adsTarget - this.adsT) * (1 - Math.exp(-adsRate * dt));
     if (this.adsT < 0.001) this.adsT = 0;
@@ -1332,11 +1384,13 @@ export class GameEngine {
 
   private tryFire(): void {
     if (this.phase !== 'playing') return;
+    if (this.isPlayerDowned()) return;
     const w = WEAPONS[this.currentWeapon];
     if (this.reloading.active) return;
     if (this.clock < this.nextFireAt) return;
+    const infinite = this.isInfiniteAmmo();
 
-    if (this.ammo[this.currentWeapon] <= 0) {
+    if (!infinite && this.ammo[this.currentWeapon] <= 0) {
       if (this.clock - this.lastEmptyClick > 0.22) {
         this.lastEmptyClick = this.clock;
         audio.emptyClick();
@@ -1346,7 +1400,7 @@ export class GameEngine {
     }
 
     this.nextFireAt = this.clock + Math.max(w.fireInterval, w.cycleTime);
-    this.ammo[this.currentWeapon] -= 1;
+    if (!infinite) this.ammo[this.currentWeapon] -= 1;
     this.stats.shots += 1;
     this.stats.weaponShots[this.currentWeapon] = (this.stats.weaponShots[this.currentWeapon] ?? 0) + 1;
 
@@ -1396,7 +1450,7 @@ export class GameEngine {
       this.applyMiss(hit.point);
     }
 
-    if (this.ammo[this.currentWeapon] === 0) this.autoReloadAt = this.clock + 0.24;
+    if (!infinite && this.ammo[this.currentWeapon] === 0) this.autoReloadAt = this.clock + 0.24;
     this.emitHud(true);
   }
 
@@ -1679,6 +1733,7 @@ export class GameEngine {
     const dmg = w.damage * (head ? w.headMult : 1);
     b.hp -= dmg;
     b.hitFlash = 0.09;
+    b.lastHitAt = this.clock;
 
     this.ensureProjectionFresh();
     this.hudFx.hitmarker(head ? 'head' : 'body');
@@ -1686,9 +1741,7 @@ export class GameEngine {
     if (this.settings.damageNumbers) this.hudFx.popNumber(String(Math.round(dmg)), point, this.camera, head ? 'head' : 'dmg');
     this.fx.spawnBurst(point, head ? 0xffb057 : 0xbfd8ff, head ? 8 : 5, 3.4, 0.045, 0.34, { up: 0.2, grav: 5, jitter: 0.05 });
 
-    const frac = clamp(b.hp / b.maxHp, 0, 1);
-    b.visual.hpFill.scale.x = Math.max(0.001, frac);
-    b.visual.hpMat.color.setHex(frac < 0.35 ? 0xff7a45 : b.accent);
+    this.updateBotHpBar(b, false);
 
     if (b.hp <= 0) {
       this.stats.kills += 1;
@@ -1708,6 +1761,52 @@ export class GameEngine {
       this.removeBot(b);
       this.pendingBots.push({ at: this.clock + delay });
     }
+  }
+
+  private updateBotHpBar(b: BotEntity, regenerating: boolean): void {
+    const frac = clamp(b.hp / b.maxHp, 0, 1);
+    b.visual.hpFill.scale.x = Math.max(0.001, frac);
+    b.visual.hpMat.color.setHex(regenerating ? 0x6fe3a1 : frac < 0.35 ? 0xff7a45 : b.accent);
+  }
+
+  /* ---------------- Bot Arena: player health ---------------- */
+
+  private updatePlayerCombat(): void {
+    if (this.config?.mode !== 'bots') return;
+    const c = this.combat;
+    if (c.hp <= 0 && this.clock >= c.downUntil) {
+      c.hp = c.maxHp;
+      c.invulnUntil = this.clock + BOT_TUNING.redeployInvuln;
+      for (const b of this.bots) {
+        b.telegraphUntil = 0;
+        b.nextShotAt = Math.max(b.nextShotAt, this.clock + rand(1.0, 2.0));
+      }
+      this.hudFx.toast('REDEPLOYED', 'info');
+      this.emitHud(true);
+    }
+  }
+
+  private damagePlayer(amount: number): void {
+    const c = this.combat;
+    if (this.clock < c.downUntil) return;
+    if (this.clock < c.invulnUntil) return;
+    c.hp = Math.max(0, c.hp - amount);
+    this.hudFx.hurt();
+    this.hudFx.popScreen(`−${amount}`, 'miss');
+    this.shakeAmp = Math.min(3.5, this.shakeAmp + 0.5);
+    audio.playerHurt();
+    if (c.hp <= 0) {
+      c.downUntil = this.clock + BOT_TUNING.downTime;
+      c.invulnUntil = c.downUntil + BOT_TUNING.redeployInvuln;
+      this.stats.combo = 0;
+      this.penalize(BOT_TUNING.downPenalty);
+      this.firing = false;
+      this.mouseRight = false;
+      for (const b of this.bots) b.telegraphUntil = 0;
+      this.hudFx.toast(`YOU WERE DOWNED  −${BOT_TUNING.downPenalty}`, 'bad');
+      audio.playerDown();
+    }
+    this.emitHud(true);
   }
 
   /* ================================================================ */
@@ -1904,7 +2003,7 @@ export class GameEngine {
 
   private spawnGridTarget(): void {
     const d = this.config!.difficulty;
-    const radius = 0.6 * d.sizeMult * (1 - 0.14 * this.progress()) * rand(0.93, 1.07);
+    const radius = 0.68 * d.sizeMult * (1 - 0.14 * this.progress()) * rand(0.93, 1.07);
     const pos = this.pickTargetPos({ minSepDeg: 5.0, minAimDeg: 3.4, zMax: -8.2 });
     this.createSphereTarget('grid', pos, radius, d.coreRatio);
   }
@@ -1917,7 +2016,7 @@ export class GameEngine {
 
   private spawnPrecisionTarget(): void {
     const d = this.config!.difficulty;
-    const radius = 0.34 * d.sizeMult * rand(0.65, 1.15) * (1 - 0.12 * this.progress());
+    const radius = 0.4 * d.sizeMult * rand(0.65, 1.15) * (1 - 0.12 * this.progress());
     const sampler = () => new THREE.Vector3(rand(-11.2, 11.2), rand(1.35, 6.0), -(9 + Math.pow(Math.random(), 0.9) * 23));
     const pos = this.pickTargetPos({ minSepDeg: 4.2, minAimDeg: 2.6, sampler });
     this.createSphereTarget('precision', pos, radius, d.coreRatio);
@@ -1935,7 +2034,7 @@ export class GameEngine {
 
   private spawnTrackingTarget(): void {
     const d = this.config!.difficulty;
-    const radius = 0.95 * clamp(d.sizeMult, 0.72, 1.3);
+    const radius = 1.02 * clamp(d.sizeMult, 0.72, 1.3);
     const hp = 600 + 300 * d.speedMult + 30 * d.count;
     const pos = new THREE.Vector3(rand(-4, 4), rand(3.6, 4.8), rand(-24, -13));
     const t = this.createSphereTarget('tracking', pos, radius, d.coreRatio, { hp, maxHp: hp });
@@ -2100,7 +2199,7 @@ export class GameEngine {
     const d = this.config!.difficulty;
     if (r.waiting && this.clock >= r.nextAt) {
       const timeout = clamp(1.75 / d.spawnRateMult, 0.85, 2.25) * (1 - 0.12 * r.adapt);
-      const radius = 0.47 * d.sizeMult * (1 - 0.07 * r.adapt);
+      const radius = 0.54 * d.sizeMult * (1 - 0.07 * r.adapt);
       const pos = this.pickTargetPos({ minAimDeg: 7, minSepDeg: 0 });
       const t = this.createSphereTarget('reaction', pos, radius, d.coreRatio, { hasExpiry: true, expireAt: this.clock + timeout, lifetime: timeout });
       r.waiting = false;
@@ -2133,7 +2232,7 @@ export class GameEngine {
   private spawnFlickTarget(): void {
     const d = this.config!.difficulty;
     const p = this.progress();
-    const radius = 0.46 * d.sizeMult * (1 - 0.12 * p);
+    const radius = 0.52 * d.sizeMult * (1 - 0.12 * p);
     const lifetime = clamp(1.6 / (0.72 + 0.28 * d.spawnRateMult), 1.0, 1.8) * (1 - 0.12 * p);
     const prev = this.flick.prevDir;
     const pos = this.pickTargetPos({ minAimDeg: 9, minSepDeg: 0, avoidDir: prev, minAvoidDeg: 16 });
@@ -2189,7 +2288,11 @@ export class GameEngine {
   private spawnBot(startDelay = 0): void {
     const d = this.config!.difficulty;
     const p = this.progress();
-    const variant = this.rollBotVariant();
+    let variant = this.rollBotVariant();
+    // keep at least one shooter in the arena so the firefight never stalls
+    if (variant === 'stationary' && this.bots.length > 0 && !this.bots.some((b) => b.variant !== 'stationary')) {
+      variant = 'strafer';
+    }
 
     let bx = 0;
     let bz = -15;
@@ -2230,7 +2333,7 @@ export class GameEngine {
     visual.group.scale.setScalar(0.6);
     visual.group.visible = startDelay <= 0;
     visual.hpGroup.visible = false;
-    visual.hpGroup.position.set(bx, 2.36, bz);
+    visual.hpGroup.position.set(bx, 2.55, bz);
     visual.hpFill.scale.x = 1;
 
     const b: BotEntity = {
@@ -2257,6 +2360,13 @@ export class GameEngine {
       walkT: Math.random() * 6,
       seed: Math.random() * Math.PI * 2,
       hitFlash: 0,
+      lastHitAt: -999,
+      nextShotAt:
+        this.clock +
+        startDelay +
+        rand(BOT_TUNING.firstShotDelay[0], BOT_TUNING.firstShotDelay[1]) / clamp(0.7 + 0.35 * d.botDifficulty, 0.6, 1.8),
+      telegraphUntil: 0,
+      chargeStart: 0,
       dead: false,
     };
     this.bots.push(b);
@@ -2292,6 +2402,45 @@ export class GameEngine {
     let moving = false;
     const age = this.clock - b.bornAt;
     const active = age >= 0;
+
+    // bots slowly regenerate health once they have been left alone for a while
+    let regenerating = false;
+    if (active && b.hp > 0 && b.hp < b.maxHp && this.clock - b.lastHitAt > BOT_TUNING.regenDelay) {
+      const rate = BOT_TUNING.regenBaseRate + BOT_TUNING.regenRatePerDifficulty * d.botDifficulty;
+      b.hp = Math.min(b.maxHp, b.hp + b.maxHp * rate * dt);
+      regenerating = true;
+    }
+
+    // weapon charge-up then fire window
+    let charging = false;
+    const playerDown = this.isPlayerDowned();
+    if (active && b.telegraphUntil > 0) {
+      if (playerDown || this.combat.hp <= 0) {
+        b.telegraphUntil = 0;
+      } else if (this.clock >= b.telegraphUntil) {
+        this.fireBotShot(b);
+      } else {
+        charging = true;
+      }
+    }
+    if (
+      active &&
+      !charging &&
+      b.telegraphUntil === 0 &&
+      b.hp > 0 &&
+      !playerDown &&
+      this.combat.hp > 0 &&
+      this.clock >= b.nextShotAt
+    ) {
+      if (b.variant === 'stationary') {
+        b.nextShotAt = this.clock + 999;
+      } else {
+        b.telegraphUntil = this.clock + BOT_TUNING.telegraph;
+        b.chargeStart = this.clock;
+        charging = true;
+        audio.botCharge();
+      }
+    }
 
     if (b.variant === 'strafer' || b.variant === 'aggressive') {
       // smooth face-player yaw
@@ -2382,7 +2531,7 @@ export class GameEngine {
       v.legL.rotation.x = sw * 0.62;
       v.legR.rotation.x = -sw * 0.62;
       v.armL.rotation.x = -sw * 0.42;
-      v.armR.rotation.x = sw * 0.42;
+      v.armR.rotation.x = charging ? v.armR.rotation.x + (-1.5 - v.armR.rotation.x) * Math.min(1, dt * 16) : sw * 0.42;
       v.torso.position.y = 1.0 + Math.abs(Math.cos(b.walkT)) * 0.03;
       v.torso.rotation.z = Math.sin(b.walkT) * 0.03;
     } else if (b.jumping) {
@@ -2390,7 +2539,7 @@ export class GameEngine {
       v.legL.rotation.x += (-0.55 - v.legL.rotation.x) * kk;
       v.legR.rotation.x += (0.35 - v.legR.rotation.x) * kk;
       v.armL.rotation.x += (-0.9 - v.armL.rotation.x) * kk;
-      v.armR.rotation.x += (-0.9 - v.armR.rotation.x) * kk;
+      v.armR.rotation.x += ((charging ? -1.5 : -0.9) - v.armR.rotation.x) * kk;
       v.torso.position.y = 1.0;
       v.torso.rotation.z *= 1 - kk;
     } else {
@@ -2398,15 +2547,74 @@ export class GameEngine {
       v.legL.rotation.x += (0 - v.legL.rotation.x) * kk;
       v.legR.rotation.x += (0 - v.legR.rotation.x) * kk;
       v.armL.rotation.x += (Math.sin(this.clock * 1.3 + b.seed) * 0.05 - v.armL.rotation.x) * kk;
-      v.armR.rotation.x += (Math.sin(this.clock * 1.3 + b.seed + 1.4) * 0.05 - v.armR.rotation.x) * kk;
+      v.armR.rotation.x += ((charging ? -1.5 : Math.sin(this.clock * 1.3 + b.seed + 1.4) * 0.05) - v.armR.rotation.x) * kk;
       v.torso.position.y = 1.0 + Math.sin(this.clock * 1.8 + b.seed) * 0.012;
       v.torso.rotation.z *= 1 - kk;
     }
 
+    // charge glow on the blaster muzzle
+    v.charge.visible = charging;
+    if (charging) {
+      const cp = clamp((this.clock - b.chargeStart) / BOT_TUNING.telegraph, 0, 1);
+      const cs = 0.4 + cp * 0.9;
+      v.charge.scale.set(cs, cs, 1);
+      v.chargeMat.opacity = 0.55 + cp * 0.45;
+    }
+
     // health bar billboard
     v.hpGroup.visible = active;
-    v.hpGroup.position.set(b.pos.x, b.pos.y + 2.36, b.pos.z);
+    v.hpGroup.position.set(b.pos.x, b.pos.y + 2.55, b.pos.z);
     v.hpGroup.quaternion.copy(this.camera.quaternion);
+    this.updateBotHpBar(b, regenerating);
+  }
+
+  /** Fire one bot shot: telegraphed, dodgeable, and hitscan like the player's weapons. */
+  private fireBotShot(b: BotEntity): void {
+    const d = this.config!.difficulty;
+    const v = b.visual;
+    v.muzzle.getWorldPosition(this.tmpG);
+    const muzzle = this.tmpF.copy(this.tmpG);
+    const aim = this.tmpA.set(this.player.pos.x, this.player.pos.y + 1.25, this.player.pos.z);
+    const toPlayer = this.tmpB.subVectors(aim, muzzle);
+    const dist = Math.max(0.5, toPlayer.length());
+    const dir = toPlayer.multiplyScalar(1 / dist);
+
+    const diff = d.botDifficulty;
+    const baseChance = b.variant === 'aggressive' ? BOT_TUNING.hitChanceAggressive : BOT_TUNING.hitChanceStrafer;
+    const distFactor = clamp(1.25 - dist / 30, 0.4, 1);
+    const playerSpeed = Math.hypot(this.player.vel.x, this.player.vel.z);
+    const moveFactor = clamp(1 - playerSpeed * 0.09, 0.45, 1);
+    const airFactor = this.player.onGround ? 1 : 0.65;
+    const chance = clamp(baseChance * (0.7 + 0.36 * diff) * distFactor * moveFactor * airFactor, 0.04, 0.72);
+    const hit = Math.random() < chance;
+
+    let end: THREE.Vector3;
+    if (hit) {
+      end = this.tmpC.copy(aim);
+    } else {
+      // near miss: slide the impact point sideways and up so the tracer visibly whiffs
+      const side = this.tmpD.set(-dir.z, 0, dir.x).normalize();
+      const off = rand(0.5, 1.7) * (Math.random() < 0.5 ? -1 : 1);
+      end = this.tmpC.copy(aim).addScaledVector(side, off);
+      end.y += rand(-0.4, 1.0);
+    }
+    const shotDir = this.tmpE.subVectors(end, muzzle).normalize();
+    this.fx.spawnTracerDir(muzzle, shotDir, muzzle.distanceTo(end), 0xffa25e, 0.016, 0.11, 0.9);
+    this.fx.flashLight(muzzle, 0xff8a4d, 22, 0.1);
+    audio.botShot();
+
+    if (hit) {
+      const baseDamage = b.variant === 'aggressive' ? BOT_TUNING.damageAggressive : BOT_TUNING.damageStrafer;
+      const damage = Math.round(baseDamage * (0.8 + 0.25 * diff));
+      this.fx.spawnBurst(end, 0xff7a52, 6, 2.6, 0.035, 0.25, { up: 0.1, grav: 4 });
+      this.damagePlayer(damage);
+    }
+
+    const gap = b.variant === 'aggressive' ? BOT_TUNING.shotGapAggressive : BOT_TUNING.shotGapStrafer;
+    const baseGap = rand(gap[0], gap[1]);
+    const rate = clamp(0.72 + 0.36 * diff, 0.55, 1.9) * Math.sqrt(clamp(d.spawnRateMult, 0.5, 1.8));
+    b.nextShotAt = this.clock + Math.max(1.1, baseGap / rate);
+    b.telegraphUntil = 0;
   }
 
   /* ---------------- Shared target visuals + expiry ---------------- */
@@ -2521,6 +2729,10 @@ export class GameEngine {
       accuracy: this.stats.shots > 0 ? this.stats.hits / this.stats.shots : 0,
       ammo: this.ammo[this.currentWeapon],
       magSize: w.magSize,
+      infiniteAmmo: this.isInfiniteAmmo(),
+      health: Math.max(0, Math.round(this.combat.hp)),
+      maxHealth: this.combat.maxHp,
+      downSeconds: this.isPlayerDowned() ? Math.max(0, this.combat.downUntil - this.clock) : 0,
       reloading,
       reloadProgress,
       weapon: this.currentWeapon,

@@ -20,8 +20,8 @@ npm run preview  # serve the production build on http://localhost:4173
 | Right click | Aim down sights (Marshal raises a 4× scope) |
 | `W A S D` | Move |
 | `Space` | Jump |
-| `R` | Reload |
-| `1`–`5` / mouse wheel | Switch weapon instantly |
+| `R` | Reload (not needed in Tracking: unlimited ammo) |
+| `1`–`5` / mouse wheel | Switch weapon instantly (Tracking has a fixed Spectre loadout) |
 | `Esc` | Pause and release the mouse |
 | `Enter` | Start a session from the main menu |
 
@@ -29,10 +29,10 @@ npm run preview  # serve the production build on http://localhost:4173
 
 - **Gridshot** — six targets, instant respawn, speed-weighted scoring, density ramps up over the session.
 - **Precision** — small diamond targets at mixed ranges; body hits score less, misses cost points.
-- **Tracking** — one moving orb that cycles through horizontal, vertical, diagonal, circular, figure-8 and (on higher difficulties) evasive patterns.
+- **Tracking** — one moving orb that cycles through horizontal, vertical, diagonal, circular, figure-8 and (on higher difficulties) evasive patterns. You always deploy with the Spectre and unlimited ammo, so you never stop to reload or switch weapons.
 - **Reaction** — targets appear after random delays; reaction time is measured in milliseconds and premature shots are penalised. Difficulty adapts as you improve.
 - **Flick** — a single target appears at a random spot, expires quickly, and rewards fast, accurate flicks. Smaller and shorter-lived at higher difficulty.
-- **Bot Arena** — training bots with stationary, strafing and aggressive behaviours. They move, strafe, jump and change direction; eliminate as many as you can before time runs out.
+- **Bot Arena** — training bots with stationary, strafing and aggressive behaviours. They move, strafe, jump and change direction. Bots regenerate health after a short damage-free window, and strafing/aggressive bots charge up and shoot back. You have 100 health; at zero you are downed for a moment, lose your combo and 125 points, then redeploy.
 
 ## Weapons
 
