@@ -48,6 +48,9 @@ export class WorldFX {
   private lightMax = 0;
   private lightBase = 0;
 
+  private fxBudget = 1;
+  private lightEnabled = true;
+
   private dummy = new THREE.Object3D();
   private tmpColor = new THREE.Color();
   private tmpDir = new THREE.Vector3();
@@ -130,12 +133,23 @@ export class WorldFX {
     this.scene.add(this.light);
   }
 
+  /** Graphics quality: scales particle counts and drops the muzzle point light on low. */
+  setQuality(q: 'low' | 'medium' | 'high'): void {
+    this.fxBudget = q === 'low' ? 0.4 : q === 'medium' ? 0.72 : 1;
+    this.lightEnabled = q !== 'low';
+    if (!this.lightEnabled) {
+      this.lightLife = 0;
+      this.light.intensity = 0;
+    }
+  }
+
   spawnBurst(pos: THREE.Vector3, color: number, count: number, speed: number, size: number, life: number, opts?: { up?: number; grav?: number; jitter?: number }): void {
     const c = this.tmpColor.setHex(color);
     const up = opts?.up ?? 0.6;
     const grav = opts?.grav ?? 5;
     const jitter = opts?.jitter ?? 0.06;
-    for (let n = 0; n < count; n++) {
+    const budgeted = Math.max(1, Math.round(count * this.fxBudget));
+    for (let n = 0; n < budgeted; n++) {
       const idx = this.pCursor;
       this.pCursor = (this.pCursor + 1) % this.P_COUNT;
       const p = this.particles[idx];
@@ -206,6 +220,7 @@ export class WorldFX {
   }
 
   flashLight(pos: THREE.Vector3, color: number, intensity: number, life: number): void {
+    if (!this.lightEnabled) return;
     this.light.position.copy(pos);
     this.light.color.setHex(color);
     this.light.intensity = intensity;

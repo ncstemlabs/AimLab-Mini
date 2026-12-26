@@ -1,8 +1,8 @@
 import { MODES, WEAPONS, WEAPON_ORDER } from '../game/config';
-import type { HudState } from '../game/types';
+import type { HudLayout, HudState } from '../game/types';
 import { fmtInt, fmtMs } from './shared';
 
-export function Hud({ hud }: { hud: HudState | null }) {
+export function Hud({ hud, touch = false, layout = 'standard' }: { hud: HudState | null; touch?: boolean; layout?: HudLayout }) {
   if (!hud) return null;
   const mode = MODES[hud.mode];
   const weapon = WEAPONS[hud.weapon];
@@ -12,14 +12,14 @@ export function Hud({ hud }: { hud: HudState | null }) {
   const infinite = hud.infiniteAmmo;
   const lowAmmo = !infinite && hud.ammo <= Math.max(1, Math.ceil(hud.magSize * 0.2));
   const showCombo = hud.combo >= 2;
-  const showVitals = hud.mode === 'bots';
+  const showVitals = hud.mode === 'arena';
   const downed = showVitals && hud.downSeconds > 0;
   const healthPct = hud.maxHealth > 0 ? Math.max(0, Math.min(100, (hud.health / hud.maxHealth) * 100)) : 0;
   const lowHealth = showVitals && !downed && hud.health <= hud.maxHealth * 0.35;
   const slots = infinite ? [hud.weapon] : WEAPON_ORDER;
 
   return (
-    <div className={`hud ${lowTime ? 'hud-lowtime' : ''}`}>
+    <div className={`hud ${lowTime ? 'hud-lowtime' : ''} ${touch ? 'hud-touch' : ''} ${layout === 'compact' ? 'hud-compact' : ''}`}>
       {lowTime && <div className="hud-vignette" />}
 
       <div className="hud-top">
@@ -97,17 +97,24 @@ export function Hud({ hud }: { hud: HudState | null }) {
       )}
 
       <div className="hud-bottom">
-        <div className={`hud-hint ${hud.elapsed > 14 ? 'faded' : ''}`}>
-          <span><kbd>WASD</kbd> Move</span>
-          <span><kbd>SPACE</kbd> Jump</span>
-          {!infinite && <span><kbd>R</kbd> Reload</span>}
-          <span><kbd>RMB</kbd> Aim</span>
-          {!infinite && <span><kbd>1–5</kbd> Weapons</span>}
-          {infinite && <span className="hud-hint-flag">∞ Unlimited ammo</span>}
-          <span><kbd>ESC</kbd> Pause</span>
-        </div>
+        {!touch && (
+          <div className={`hud-hint ${hud.elapsed > 14 ? 'faded' : ''}`}>
+            <span><kbd>WASD</kbd> Move</span>
+            <span><kbd>SPACE</kbd> Jump</span>
+            {!infinite && <span><kbd>R</kbd> Reload</span>}
+            <span><kbd>RMB</kbd> Aim</span>
+            {!infinite && <span><kbd>1–5</kbd> Weapons</span>}
+            {infinite && <span className="hud-hint-flag">∞ Unlimited ammo</span>}
+            <span><kbd>ESC</kbd> Pause</span>
+          </div>
+        )}
 
         <div className="hud-weapon">
+          {hud.autoShoot && (
+            <div className={`hud-auto-flag ${hud.autoShooting ? 'live' : ''}`}>
+              <i /> AUTO-SHOOT {hud.autoShooting ? 'ACTIVE' : 'READY'}
+            </div>
+          )}
           <div className="hud-slots">
             {infinite && <span className="hud-loadout-tag">FIXED LOADOUT</span>}
             {slots.map((id) => (
@@ -141,7 +148,7 @@ export function Hud({ hud }: { hud: HudState | null }) {
               <span>RELOADING</span>
             </div>
           )}
-          {!infinite && !hud.reloading && hud.ammo === 0 && <div className="hud-reload empty">EMPTY · PRESS R</div>}
+          {!infinite && !hud.reloading && hud.ammo === 0 && <div className="hud-reload empty">{touch ? 'EMPTY · TAP RELOAD' : 'EMPTY · PRESS R'}</div>}
         </div>
       </div>
     </div>

@@ -14,7 +14,7 @@ const NAV: { id: MenuScreen; label: string; icon: string }[] = [
   { id: 'settings', label: 'Settings', icon: 'sliders' },
 ];
 
-export function Sidebar({ profile, screen, onNavigate }: { profile: Profile; screen: MenuScreen; onNavigate: (s: MenuScreen) => void }) {
+export function Sidebar({ profile, screen, onNavigate, touch = false }: { profile: Profile; screen: MenuScreen; onNavigate: (s: MenuScreen) => void; touch?: boolean }) {
   const li = levelInfo(profile.xp);
   const pct = Math.min(100, (li.into / li.need) * 100);
   return (
@@ -22,8 +22,8 @@ export function Sidebar({ profile, screen, onNavigate }: { profile: Profile; scr
       <div className="brand">
         <LogoMark size={34} />
         <div>
-          <div className="brand-name">DEADSHOT</div>
-          <div className="brand-tag">AIM TRAINING PROTOCOL</div>
+          <div className="brand-name">VECTOR</div>
+          <div className="brand-tag">REFLEX TRAINING</div>
         </div>
       </div>
 
@@ -79,7 +79,7 @@ export function Sidebar({ profile, screen, onNavigate }: { profile: Profile; scr
   );
 }
 
-export function HomeOverlay({ profile, onStart }: { profile: Profile; onStart: () => void }) {
+export function HomeOverlay({ profile, onStart, touch = false }: { profile: Profile; onStart: () => void; touch?: boolean }) {
   const mode = MODES[profile.selected.mode];
   const fixed = isFixedLoadout(profile.selected.mode);
   const weapon = WEAPONS[weaponForMode(profile.selected.mode, profile.selected.weapon)];
@@ -105,7 +105,7 @@ export function HomeOverlay({ profile, onStart }: { profile: Profile; onStart: (
         </div>
         <div className="deploy-mode">
           <span className="deploy-mode-icon" style={{ color: mode.accent }}>
-            <Icon name={mode.id === 'gridshot' ? 'grid' : mode.id === 'precision' ? 'precision' : mode.id === 'tracking' ? 'tracking' : mode.id === 'reaction' ? 'reaction' : mode.id === 'flick' ? 'flick' : 'bot'} size={26} />
+            <Icon name={mode.id === 'volley' ? 'grid' : mode.id === 'precision' ? 'precision' : mode.id === 'tracking' ? 'tracking' : mode.id === 'reaction' ? 'reaction' : mode.id === 'flick' ? 'flick' : 'bot'} size={26} />
           </span>
           <div>
             <h2>{mode.name}</h2>
@@ -132,21 +132,37 @@ export function HomeOverlay({ profile, onStart }: { profile: Profile; onStart: (
         <button className="btn btn-primary btn-lg deploy-btn" onClick={onStart} onMouseEnter={() => sfx.hover()}>
           <Icon name="play" size={18} />
           <span>START SESSION</span>
-          <span className="deploy-btn-key">ENTER ARENA</span>
+          <span className="deploy-btn-key">{touch ? 'TAP TO START' : 'ENTER ARENA'}</span>
         </button>
-        <div className="deploy-hint">
-          <span>
-            <kbd>Click</kbd> captures the mouse
-          </span>
-          <span className="dot-sep">·</span>
-          <span>
-            <kbd>ESC</kbd> pauses
-          </span>
-          <span className="dot-sep">·</span>
-          <span>
-            <kbd>1–5</kbd> weapons
-          </span>
-        </div>
+        {touch ? (
+          <div className="deploy-hint">
+            <span>
+              <kbd>Stick</kbd> move
+            </span>
+            <span className="dot-sep">·</span>
+            <span>
+              <kbd>Drag</kbd> to aim
+            </span>
+            <span className="dot-sep">·</span>
+            <span>
+              <kbd>Buttons</kbd> fire, aim, jump
+            </span>
+          </div>
+        ) : (
+          <div className="deploy-hint">
+            <span>
+              <kbd>Click</kbd> captures the mouse
+            </span>
+            <span className="dot-sep">·</span>
+            <span>
+              <kbd>ESC</kbd> pauses
+            </span>
+            <span className="dot-sep">·</span>
+            <span>
+              <kbd>1–5</kbd> weapons
+            </span>
+          </div>
+        )}
       </div>
     </div>
   );

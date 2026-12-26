@@ -98,21 +98,48 @@ export function makeScreenTexture(): THREE.CanvasTexture {
   // header
   ctx.fillStyle = 'rgba(126,180,255,0.85)';
   ctx.font = '600 36px "SF Mono", ui-monospace, Menlo, monospace';
-  ctx.fillText('TRAINING PROTOCOL  //  SECTOR 07', 120, 130);
+  ctx.fillText('VECTOR TRAINING GRID  //  BAY 01', 120, 130);
 
-  // brand
+  // VECTOR emblem: two-tone chevron with a signal accent
+  const ex = 104;
   ctx.fillStyle = '#eef4ff';
-  ctx.font = '800 190px -apple-system, "SF Pro Display", "Segoe UI", sans-serif';
-  ctx.fillText('DEADSHOT', 104, 420);
+  ctx.beginPath();
+  ctx.moveTo(ex, 250);
+  ctx.lineTo(ex + 60, 250);
+  ctx.lineTo(ex + 102, 396);
+  ctx.lineTo(ex + 102, 452);
+  ctx.lineTo(ex + 84, 452);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#4da3ff';
+  ctx.beginPath();
+  ctx.moveTo(ex + 102, 396);
+  ctx.lineTo(ex + 144, 250);
+  ctx.lineTo(ex + 204, 250);
+  ctx.lineTo(ex + 120, 452);
+  ctx.lineTo(ex + 102, 452);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#c8ff3a';
+  ctx.fillRect(ex + 196, 208, 22, 22);
 
-  ctx.fillStyle = '#3f8cff';
-  ctx.fillRect(112, 462, 560, 8);
-  ctx.fillStyle = '#ff8a3d';
-  ctx.fillRect(690, 462, 76, 8);
+  // wordmark: wide geometric capitals drawn letter by letter for exact tracking
+  ctx.fillStyle = '#eef4ff';
+  ctx.font = '900 178px "Arial Black", "Helvetica Neue", "Segoe UI", Arial, sans-serif';
+  let wx = ex + 248;
+  for (const ch of 'VECTOR') {
+    ctx.fillText(ch, wx, 430);
+    wx += ctx.measureText(ch).width + 12;
+  }
+
+  ctx.fillStyle = '#4da3ff';
+  ctx.fillRect(112, 472, 560, 8);
+  ctx.fillStyle = '#c8ff3a';
+  ctx.fillRect(690, 472, 76, 8);
 
   ctx.fillStyle = 'rgba(190,210,240,0.72)';
-  ctx.font = '500 42px -apple-system, "SF Pro Display", "Segoe UI", sans-serif';
-  ctx.fillText('PRECISION  ·  SPEED  ·  CONTROL', 112, 548);
+  ctx.font = '600 40px "Helvetica Neue", "Segoe UI", Arial, sans-serif';
+  ctx.fillText('READ  ·  REACT  ·  REPEAT', 112, 556);
 
   // stats blocks on the right
   const blocks = [

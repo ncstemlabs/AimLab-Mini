@@ -11,6 +11,7 @@ import type {
   WeaponDef,
   WeaponId,
 } from './types';
+import { detectDeviceKind, type DeviceKind } from './device';
 
 export const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
 export const hexToCss = (n: number) => `#${n.toString(16).padStart(6, '0')}`;
@@ -23,12 +24,12 @@ export const easeInOutQuad = (t: number) => {
 export const rand = (min: number, max: number) => min + Math.random() * (max - min);
 export const pick = <T,>(arr: T[]): T => arr[Math.floor(Math.random() * arr.length)];
 
-export const MODE_ORDER: ModeId[] = ['gridshot', 'precision', 'tracking', 'reaction', 'flick', 'bots'];
+export const MODE_ORDER: ModeId[] = ['volley', 'precision', 'tracking', 'reaction', 'flick', 'arena'];
 
 export const MODES: Record<ModeId, ModeDef> = {
-  gridshot: {
-    id: 'gridshot',
-    name: 'Gridshot',
+  volley: {
+    id: 'volley',
+    name: 'Volley',
     tagline: 'Raw speed and click accuracy.',
     description:
       'Break static targets as fast as you can. Every target falls into a fresh spawn, and the grid tightens every twenty seconds.',
@@ -55,10 +56,10 @@ export const MODES: Record<ModeId, ModeDef> = {
     name: 'Tracking',
     tagline: 'Sticky aim under pressure.',
     description:
-      'Keep your crosshair glued to a moving target. You get the Spectre with unlimited ammo: no reloads and no weapon swaps. Motion shifts from clean lines to curves and evasive paths. Damage becomes score.',
+      'Keep your crosshair glued to a moving target. You get the Drift with unlimited ammo: no reloads and no weapon swaps. Motion shifts from clean lines to curves and evasive paths. Damage becomes score.',
     duration: 60,
     accent: '#ff8a3d',
-    tips: ['Fixed loadout: Spectre with unlimited ammo', 'Every connecting shot builds score and combo', 'Core hits deal bonus damage'],
+    tips: ['Fixed loadout: Drift with unlimited ammo', 'Every connecting shot builds score and combo', 'Core hits deal bonus damage'],
     expectedKpm: 6,
     expectedCombo: 26,
   },
@@ -86,9 +87,9 @@ export const MODES: Record<ModeId, ModeDef> = {
     expectedKpm: 42,
     expectedCombo: 14,
   },
-  bots: {
-    id: 'bots',
-    name: 'Bot Arena',
+  arena: {
+    id: 'arena',
+    name: 'Arena',
     tagline: 'Full combat simulation.',
     description:
       'Eliminate strafing, jumping and aggressive training bots with real weapon damage. Bots regenerate health and shoot back after a short charge-up. Stay moving and finish them quickly.',
@@ -135,7 +136,7 @@ function makeSkins(standardName: string, base: SkinBase, extra: SkinExtra[]): Sk
   ];
 }
 
-export const WEAPON_ORDER: WeaponId[] = ['phantom', 'vandal', 'sheriff', 'spectre', 'marshal'];
+export const WEAPON_ORDER: WeaponId[] = ['lumen', 'tempo', 'ember', 'drift', 'zenith'];
 
 /** Modes with a fixed loadout ignore the selected starting weapon. */
 export interface FixedLoadout {
@@ -143,7 +144,7 @@ export interface FixedLoadout {
   infiniteAmmo: boolean;
 }
 export const FIXED_MODE_LOADOUT: Partial<Record<ModeId, FixedLoadout>> = {
-  tracking: { weapon: 'spectre', infiniteAmmo: true },
+  tracking: { weapon: 'drift', infiniteAmmo: true },
 };
 export function isFixedLoadout(mode: ModeId): boolean {
   return !!FIXED_MODE_LOADOUT[mode];
@@ -156,10 +157,10 @@ export function modeHasInfiniteAmmo(mode: ModeId): boolean {
 }
 
 export const WEAPONS: Record<WeaponId, WeaponDef> = {
-  phantom: {
-    id: 'phantom',
+  lumen: {
+    id: 'lumen',
     slot: 1,
-    name: 'Phantom',
+    name: 'Lumen',
     role: 'Assault Rifle',
     description:
       'The balanced workhorse. Full-auto with moderate climb, reliable accuracy and a 30-round magazine. Forgiving enough to learn on, strong enough to main.',
@@ -186,7 +187,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     shake: 0.35,
     scoped: false,
     stats: { damage: 55, fireRate: 68, accuracy: 76, control: 72, mobility: 74 },
-    bestFor: ['gridshot', 'bots'],
+    bestFor: ['volley', 'arena'],
     skins: makeSkins(
       'Obsidian',
       { body: 0x232830, secondary: 0x0d0f13, accent: 0x4da3ff, metalness: 0.75, roughness: 0.36 },
@@ -197,10 +198,10 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
       ],
     ),
   },
-  vandal: {
-    id: 'vandal',
+  tempo: {
+    id: 'tempo',
     slot: 2,
-    name: 'Vandal',
+    name: 'Tempo',
     role: 'Precision Rifle',
     description:
       'Semi-automatic precision rifle. Two body hits or one clean headshot on most targets. Each shot kicks hard, so let the rifle settle between clicks.',
@@ -227,7 +228,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     shake: 0.75,
     scoped: false,
     stats: { damage: 82, fireRate: 36, accuracy: 86, control: 48, mobility: 62 },
-    bestFor: ['precision', 'bots'],
+    bestFor: ['precision', 'arena'],
     skins: makeSkins(
       'Stealth',
       { body: 0x1d2229, secondary: 0x0c0e12, accent: 0x6aa9ff, metalness: 0.78, roughness: 0.38 },
@@ -238,10 +239,10 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
       ],
     ),
   },
-  sheriff: {
-    id: 'sheriff',
+  ember: {
+    id: 'ember',
     slot: 3,
-    name: 'Sheriff',
+    name: 'Ember',
     role: 'Hand Cannon',
     description:
       'Six rounds of pure stopping power. Semi-automatic, slow to fire and brutal on recoil. Rewards headshots and clean first-shot flicks.',
@@ -279,10 +280,10 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
       ],
     ),
   },
-  spectre: {
-    id: 'spectre',
+  drift: {
+    id: 'drift',
     slot: 4,
-    name: 'Spectre',
+    name: 'Drift',
     role: 'Submachine Gun',
     description:
       'Extremely fast fire rate with high spread and a light feel. Made for close range and sticky tracking. Hold the trigger and ride the spray.',
@@ -309,7 +310,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     shake: 0.22,
     scoped: false,
     stats: { damage: 38, fireRate: 98, accuracy: 44, control: 62, mobility: 96 },
-    bestFor: ['tracking', 'gridshot'],
+    bestFor: ['tracking', 'volley'],
     skins: makeSkins(
       'Graphite',
       { body: 0x1c2026, secondary: 0x0b0d10, accent: 0x4da3ff, metalness: 0.7, roughness: 0.4 },
@@ -320,13 +321,13 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
       ],
     ),
   },
-  marshal: {
-    id: 'marshal',
+  zenith: {
+    id: 'zenith',
     slot: 5,
-    name: 'Marshal',
+    name: 'Zenith',
     role: 'Sniper',
     description:
-      'One shot, one kill. Right-click raises a 4x scope for pinpoint precision. Bolt cycle and reload are slow, so make every round count.',
+      'One shot, one kill. Aiming down sights raises a 4x scope for pinpoint precision. Bolt cycle and reload are slow, so make every round count.',
     auto: false,
     rpm: 52,
     fireInterval: 1.15,
@@ -557,7 +558,7 @@ const RANK_NAMES = [
   'Legend',
   'Mythic',
   'Immortal',
-  'Deadshot',
+  'Paragon',
 ];
 
 export function rankForLevel(level: number): string {
@@ -586,22 +587,41 @@ export const DEFAULT_SETTINGS: Settings = {
   volWeapons: 0.8,
   volUi: 0.65,
   volAmbient: 0.45,
+  controlScheme: 'auto',
+  aimAssist: 'off',
+  autoShoot: false,
+  touchSensitivity: 1.0,
+  joystickSize: 1.0,
+  buttonSize: 1.0,
+  buttonOpacity: 0.72,
+  touchLayout: 'right',
+  hudLayout: 'standard',
+  graphicsQuality: 'auto',
 };
+
+/** Device-aware defaults: touch devices start with light aim assist and auto-shoot still off. */
+export function defaultSettings(device: DeviceKind = detectDeviceKind()): Settings {
+  return {
+    ...DEFAULT_SETTINGS,
+    crosshair: { ...DEFAULT_SETTINGS.crosshair },
+    aimAssist: device === 'desktop' ? 'off' : 'low',
+  };
+}
 
 export const CROSSHAIR_COLORS = ['#e9f2ff', '#4da3ff', '#ff8a3d', '#5dffa8', '#ff5a6a', '#ffe14d'];
 
 export function defaultProfile(): Profile {
   return {
-    version: 1,
+    version: 2,
     xp: 0,
-    settings: { ...DEFAULT_SETTINGS, crosshair: { ...DEFAULT_SETTINGS.crosshair } },
+    settings: defaultSettings(),
     selected: {
-      mode: 'gridshot',
-      weapon: 'phantom',
+      mode: 'volley',
+      weapon: 'lumen',
       difficulty: 'normal',
       custom: { ...DEFAULT_CUSTOM },
     },
-    skins: { phantom: 'standard', vandal: 'standard', sheriff: 'standard', spectre: 'standard', marshal: 'standard' },
+    skins: { lumen: 'standard', tempo: 'standard', ember: 'standard', drift: 'standard', zenith: 'standard' },
     stats: {
       totalKills: 0,
       totalShots: 0,

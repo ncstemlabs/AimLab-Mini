@@ -16,11 +16,13 @@ import type {
   EnginePhase,
   HudState,
   ModeId,
+  QualityLevel,
   SessionConfig,
   SessionResult,
   Settings,
   WeaponId,
 } from './types';
+import { detectDeviceKind, resolveQuality } from './device';
 import { ARENA, buildArena, type ArenaHandle } from './arena';
 import { applySkinToModel, animateReload, buildAllWeaponModels, type WeaponModel } from './weaponModels';
 import { WorldFX } from './fx';
@@ -41,7 +43,18 @@ const SPAWN_POINT = new THREE.Vector3(0, 0, 7.5);
 const SPAWN_EYE = new THREE.Vector3(0, EYE, 7.5);
 const BOUNDS = { xMin: -18, xMax: 18, zMin: -5.2, zMax: 11.5 };
 const BASE_SENS = 0.0022;
-/** Bot Arena balance: all combat tuning lives here. */
+/** Touch drag sensitivity in radians per CSS pixel at sensitivity 1.0. */
+const BASE_TOUCH_SENS = 0.0052;
+/**
+ * Touch aim assist per level. cone = max angular gap from the crosshair to a target edge (degrees),
+ * pull = approach rate (1/s), max = angular speed cap (rad/s), slow = touch slowdown while on target.
+ */
+const AIM_ASSIST = {
+  low: { cone: 4.5, pull: 2.4, max: 0.55, slow: 0.1 },
+  medium: { cone: 7, pull: 4.2, max: 1.05, slow: 0.18 },
+  high: { cone: 9.5, pull: 6.8, max: 1.75, slow: 0.28 },
+} as const;
+/** Arena balance: all combat tuning lives here. */
 const BOT_TUNING = {
   playerHp: 100,
   regenDelay: 2.4,
@@ -62,11 +75,11 @@ const BOT_TUNING = {
 };
 
 const TRACERS: Record<WeaponId, { color: number; radius: number; life: number }> = {
-  phantom: { color: 0x9fd0ff, radius: 0.009, life: 0.055 },
-  vandal: { color: 0xffd9a8, radius: 0.011, life: 0.07 },
-  sheriff: { color: 0xffb066, radius: 0.014, life: 0.08 },
-  spectre: { color: 0xa8e4ff, radius: 0.007, life: 0.045 },
-  marshal: { color: 0xfff1d6, radius: 0.019, life: 0.11 },
+  lumen: { color: 0x9fd0ff, radius: 0.009, life: 0.055 },
+  tempo: { color: 0xffd9a8, radius: 0.011, life: 0.07 },
+  ember: { color: 0xffb066, radius: 0.014, life: 0.08 },
+  drift: { color: 0xa8e4ff, radius: 0.007, life: 0.045 },
+  zenith: { color: 0xfff1d6, radius: 0.019, life: 0.11 },
 };
 
 export interface EngineCallbacks {
@@ -147,6 +160,13 @@ interface BotEntity {
   dead: boolean;
 }
 
+interface AssistTarget {
+  x: number;
+  y: number;
+  z: number;
+  gap: number;
+}
+
 interface RayHit {
   kind: 'sphere' | 'bot' | 'world';
   target: SphereTarget | null;
@@ -208,6 +228,8 @@ export class GameEngine {
   private hudFx: HudFX;
   private weaponRoot: THREE.Group;
   private models: Record<WeaponId, WeaponModel>;
+  private fillLight!: THREE.PointLight;
+  private quality: QualityLevel = 'high';
 
   private callbacks: EngineCallbacks | null = null;
 
@@ -246,9 +268,9 @@ export class GameEngine {
   private combat = { hp: BOT_TUNING.playerHp, maxHp: BOT_TUNING.playerHp, downUntil: 0, invulnUntil: 0 };
 
   // weapon state
-  private currentWeapon: WeaponId = 'phantom';
-  private ammo: Record<WeaponId, number> = { phantom: 30, vandal: 10, sheriff: 6, spectre: 32, marshal: 5 };
-  private reloading = { active: false, weapon: 'phantom' as WeaponId, start: 0, duration: 0 };
+  private currentWeapon: WeaponId = 'lumen';
+  private ammo: Record<WeaponId, number> = { lumen: 30, tempo: 10, ember: 6, drift: 32, zenith: 5 };
+  private reloading = { active: false, weapon: 'lumen' as WeaponId, start: 0, duration: 0 };
   private nextFireAt = 0;
   private autoReloadAt = 0;
   private lastEmptyClick = -10;
@@ -272,6 +294,13 @@ export class GameEngine {
   private lastUnlockAt = 0;
   private lastLockFailAt = 0;
   private lockInFlight = false;
+
+  // touch controls + mobile assists
+  private touchMode = false;
+  private touchMove = { x: 0, y: 0 };
+  private touchLookActive = false;
+  private lastTouchLookAt = -10;
+  private autoShooting = false;
 
   // world entities
   private targets: SphereTarget[] = [];
@@ -323,12 +352,13 @@ export class GameEngine {
     this.scene.add(this.camera);
 
     // soft fill light rides with the camera so the viewmodel and close geometry stay readable
-    const fill = new THREE.PointLight(0xcfe2ff, 4.2, 3.4, 2);
-    fill.position.set(0.32, 0.16, 0.12);
-    this.camera.add(fill);
+    this.fillLight = new THREE.PointLight(0xcfe2ff, 4.2, 3.4, 2);
+    this.fillLight.position.set(0.32, 0.16, 0.12);
+    this.camera.add(this.fillLight);
 
     this.arena = buildArena(this.scene);
     this.fx = new WorldFX(this.scene);
+    this.applyQuality();
     this.hudFx = new HudFX(fxContainer);
     this.hudFx.applySettings(settings);
 
@@ -340,7 +370,7 @@ export class GameEngine {
       m.group.visible = false;
       this.weaponRoot.add(m.group);
     });
-    this.currentWeapon = 'phantom';
+    this.currentWeapon = 'lumen';
     // no viewmodel on the menu backdrop; resetSession shows it when a session starts
     this.applyWeaponVisibility(false);
 
@@ -360,6 +390,19 @@ export class GameEngine {
   updateSettings(settings: Settings): void {
     this.settings = settings;
     this.hudFx.applySettings(settings);
+    this.applyQuality();
+  }
+
+  /** Apply the resolved graphics tier: render resolution cap, particle budget, extra lights. */
+  private applyQuality(): void {
+    const q = resolveQuality(this.settings.graphicsQuality, detectDeviceKind());
+    this.quality = q;
+    const dpr = window.devicePixelRatio || 1;
+    const cap = q === 'low' ? 1 : q === 'medium' ? 1.35 : 1.75;
+    this.renderer.setPixelRatio(Math.min(dpr, cap));
+    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    this.fx.setQuality(q);
+    this.fillLight.visible = q !== 'low';
   }
 
   updateSkins(skins: Record<WeaponId, string>): void {
@@ -371,24 +414,115 @@ export class GameEngine {
   startSession(config: SessionConfig): void {
     this.config = config;
     this.settings = config.settings;
+    this.touchMode = config.touch;
     this.hudFx.applySettings(config.settings);
     this.skins = { ...config.skins };
     this.updateSkins(config.skins);
+    this.applyQuality();
     this.clearWorld();
     this.resetSession();
     this.phase = 'awaiting';
     this.hudFx.setActive(false);
     this.emitPhase();
     this.emitHud(true);
-    if (this.locked) this.beginCountdown();
+    // Touch controls need no pointer capture: count down immediately (the tap on START is the gesture).
+    if (this.touchMode || this.locked) this.beginCountdown();
     else this.requestLock();
   }
 
-  /** Retry pointer lock (from Resume button / click-to-capture overlay). */
+  /** Retry pointer lock (from Resume button / click-to-capture overlay), or resume touch play. */
   resume(): void {
+    if (this.touchMode) {
+      if (this.phase === 'awaiting') this.beginCountdown();
+      else if (this.phase === 'paused') this.resumeFromPause();
+      return;
+    }
     if (this.phase === 'awaiting' || this.phase === 'paused') {
       this.requestLock();
     }
+  }
+
+  /* ---- Touch control API (on-screen joystick, look area and buttons) ---- */
+
+  setTouchMove(x: number, y: number): void {
+    if (!this.touchMode) return;
+    this.touchMove.x = clamp(x, -1, 1);
+    this.touchMove.y = clamp(y, -1, 1);
+  }
+
+  /** Drag-to-look: positive dx turns right, positive dy looks down (same as mouse movement). */
+  touchLook(dxPx: number, dyPx: number): void {
+    if (!this.touchMode) return;
+    if (this.phase !== 'playing' && this.phase !== 'countdown') return;
+    if (this.isPlayerDowned()) return;
+    if (!Number.isFinite(dxPx) || !Number.isFinite(dyPx)) return;
+    this.lastTouchLookAt = this.clock;
+    const w = WEAPONS[this.currentWeapon];
+    const mx = clamp(dxPx, -600, 600);
+    const my = clamp(dyPx, -600, 600);
+    const zoomFactor = lerp(1, w.adsZoom * this.settings.adsSensitivity, easeInOutQuad(this.adsT));
+    let sens = BASE_TOUCH_SENS * this.settings.touchSensitivity * zoomFactor;
+    if (this.phase === 'playing') sens *= 1 - this.aimAssistSlow();
+    this.player.yaw -= mx * sens;
+    this.player.pitch -= my * sens;
+    const lim = Math.PI / 2 - 0.02;
+    this.player.pitch = clamp(this.player.pitch, -lim, lim);
+    // weapon sway (visual only)
+    this.swayX = clamp(this.swayX - mx * 0.00024, -0.035, 0.035);
+    this.swayY = clamp(this.swayY + my * 0.00024, -0.03, 0.03);
+  }
+
+  /** True while a finger is held on the look area. Aim assist only pulls while the finger is actually moving. */
+  setTouchLookActive(active: boolean): void {
+    if (!this.touchMode) return;
+    this.touchLookActive = active;
+  }
+
+  /** Hold-to-fire. Semi-auto weapons fire once on press; full-auto keeps firing while held. */
+  touchSetFire(down: boolean): void {
+    if (!this.touchMode) return;
+    if (down) {
+      if (this.phase !== 'playing' || this.isPlayerDowned()) return;
+      this.firing = true;
+      const w = WEAPONS[this.currentWeapon];
+      if (!w.auto) this.tryFire();
+    } else {
+      this.firing = false;
+    }
+  }
+
+  touchJump(): void {
+    if (!this.touchMode || this.phase !== 'playing' || this.isPlayerDowned()) return;
+    this.jumpQueued = true;
+  }
+
+  touchReload(): void {
+    if (this.touchMode) this.startReload();
+  }
+
+  /** Cycle to the next weapon; ignored in fixed-loadout modes (Tracking). */
+  touchSwitchWeapon(): void {
+    if (!this.touchMode) return;
+    if (this.phase !== 'playing' && this.phase !== 'countdown') return;
+    if (this.isInfiniteAmmo()) return;
+    const order: WeaponId[] = ['lumen', 'tempo', 'ember', 'drift', 'zenith'];
+    const idx = order.indexOf(this.currentWeapon);
+    this.switchWeapon(order[(idx + 1) % order.length]);
+  }
+
+  /** Toggle aim-down-sights on touch, since a held button would fight with the aiming thumb. */
+  touchToggleAds(): void {
+    if (!this.touchMode) return;
+    if (this.phase !== 'playing' && this.phase !== 'countdown') return;
+    if (this.isPlayerDowned()) {
+      this.mouseRight = false;
+      return;
+    }
+    this.mouseRight = !this.mouseRight;
+  }
+
+  touchPause(): void {
+    if (this.touchMode) this.pauseGame();
   }
 
   /** End the current session early and show results. */
@@ -406,6 +540,10 @@ export class GameEngine {
     this.hudFx.setActive(false);
     this.firing = false;
     this.mouseRight = false;
+    this.touchMove.x = 0;
+    this.touchMove.y = 0;
+    this.touchLookActive = false;
+    this.autoShooting = false;
     this.keys.clear();
     this.applyWeaponVisibility(false);
     this.emitPhase();
@@ -441,6 +579,19 @@ export class GameEngine {
       health: Math.round(this.combat.hp),
       downed: this.isPlayerDowned(),
       infiniteAmmo: this.isInfiniteAmmo(),
+      touch: this.touchMode,
+      touchLookActive: this.touchLookActive,
+      autoShoot: this.settings.autoShoot,
+      autoShooting: this.autoShooting,
+      ads: this.adsT > 0.5,
+      aimAssist: this.settings.aimAssist,
+      quality: this.quality,
+      yaw: this.player.yaw,
+      pitch: this.player.pitch,
+      posX: this.player.pos.x,
+      posZ: this.player.pos.z,
+      onGround: this.player.onGround,
+      velY: this.player.vel.y,
     };
   }
 
@@ -484,11 +635,12 @@ export class GameEngine {
   }
 
   private requestLock(): void {
+    if (this.touchMode) return;
     if (this.locked) return;
     if (this.lockInFlight) return;
     const el = this.canvas as HTMLCanvasElement & { requestPointerLock?: (opts?: { unadjustedMovement?: boolean }) => Promise<void> | void };
     if (typeof el.requestPointerLock !== 'function') {
-      this.lockFailed('Pointer lock is not supported in this browser. Use a desktop browser such as Chrome, Edge, Firefox or Safari.');
+      this.lockFailed('Pointer lock is not supported in this browser. Switch Control Scheme to Touch in Settings, or use a desktop browser.');
       return;
     }
     this.lockInFlight = true;
@@ -624,6 +776,9 @@ export class GameEngine {
     this.keys.clear();
     this.firing = false;
     this.mouseRight = false;
+    this.touchMove.x = 0;
+    this.touchMove.y = 0;
+    this.touchLookActive = false;
   };
 
   private onKeyDown = (e: KeyboardEvent): void => {
@@ -705,7 +860,7 @@ export class GameEngine {
     if (!this.locked || this.phase !== 'playing') return;
     e.preventDefault();
     if (Math.abs(e.deltaY) < 1) return;
-    const order: WeaponId[] = ['phantom', 'vandal', 'sheriff', 'spectre', 'marshal'];
+    const order: WeaponId[] = ['lumen', 'tempo', 'ember', 'drift', 'zenith'];
     const idx = order.indexOf(this.currentWeapon);
     const next = order[(idx + (e.deltaY > 0 ? 1 : order.length - 1)) % order.length];
     this.switchWeapon(next);
@@ -735,7 +890,7 @@ export class GameEngine {
     this.jumpQueued = false;
     this.combat = { hp: BOT_TUNING.playerHp, maxHp: BOT_TUNING.playerHp, downUntil: 0, invulnUntil: 0 };
 
-    this.currentWeapon = this.config ? weaponForMode(this.config.mode, this.config.weapon) : 'phantom';
+    this.currentWeapon = this.config ? weaponForMode(this.config.mode, this.config.weapon) : 'lumen';
     this.adsT = 0;
     this.raiseT = 1;
     this.kick = 0;
@@ -747,6 +902,11 @@ export class GameEngine {
     this.swayY = 0;
     this.firing = false;
     this.mouseRight = false;
+    this.touchMove.x = 0;
+    this.touchMove.y = 0;
+    this.touchLookActive = false;
+    this.lastTouchLookAt = -10;
+    this.autoShooting = false;
     this.nextFireAt = 0;
     this.autoReloadAt = 0;
     this.reloading = { active: false, weapon: this.currentWeapon, start: 0, duration: 0 };
@@ -789,6 +949,10 @@ export class GameEngine {
     this.phase = 'paused';
     this.firing = false;
     this.mouseRight = false;
+    this.touchMove.x = 0;
+    this.touchMove.y = 0;
+    this.touchLookActive = false;
+    this.autoShooting = false;
     this.keys.clear();
     audio.stopReload();
     this.hudFx.setActive(false);
@@ -898,6 +1062,10 @@ export class GameEngine {
     audio.stopReload();
     this.firing = false;
     this.mouseRight = false;
+    this.touchMove.x = 0;
+    this.touchMove.y = 0;
+    this.touchLookActive = false;
+    this.autoShooting = false;
     this.keys.clear();
     this.exitLock();
     this.phase = 'ended';
@@ -972,10 +1140,12 @@ export class GameEngine {
     this.elapsed = Math.min(this.config!.duration, this.elapsed + dt);
     this.updatePlayer(dt, !downed);
     this.updateWeapon(dt, true);
+    this.applyAimAssist(dt);
     this.applyCamera(dt);
     this.updateWeaponPose(dt);
     this.updateMode(dt);
     if (this.firing && WEAPONS[this.currentWeapon].auto && !this.isPlayerDowned()) this.tryFire();
+    this.updateAutoShoot();
     this.updateHudCrosshair();
     this.fx.update(dt, this.camera);
     this.emitHud(false);
@@ -1037,9 +1207,14 @@ export class GameEngine {
 
     let fwdIn = 0;
     let strafeIn = 0;
-    if (allowMove && this.locked) {
-      fwdIn = k('KeyW') - k('KeyS');
-      strafeIn = k('KeyD') - k('KeyA');
+    if (allowMove) {
+      if (this.touchMode) {
+        fwdIn = this.touchMove.y;
+        strafeIn = this.touchMove.x;
+      } else if (this.locked) {
+        fwdIn = k('KeyW') - k('KeyS');
+        strafeIn = k('KeyD') - k('KeyA');
+      }
     }
     p.strafeInput = strafeIn;
 
@@ -1152,6 +1327,130 @@ export class GameEngine {
   }
 
   /* ================================================================ */
+  /* Touch aim assist + auto-shoot                                     */
+  /* ================================================================ */
+
+  private assistParams() {
+    const lvl = this.settings.aimAssist;
+    return lvl === 'off' ? null : AIM_ASSIST[lvl];
+  }
+
+  /** Nearest valid target to the view direction, scored by angular gap from crosshair to target edge. */
+  private findAssistTarget(coneDeg: number): AssistTarget | null {
+    const yaw = this.player.yaw + this.recYaw;
+    const lim = Math.PI / 2 - 0.02;
+    const pitch = clamp(this.player.pitch + this.recPitch, -lim, lim);
+    const cp = Math.cos(pitch);
+    const fx = -Math.sin(yaw) * cp;
+    const fy = Math.sin(pitch);
+    const fz = -Math.cos(yaw) * cp;
+    const ox = this.player.pos.x;
+    const oy = this.player.pos.y + EYE;
+    const oz = this.player.pos.z;
+    const cone = THREE.MathUtils.degToRad(coneDeg);
+    let best: AssistTarget | null = null;
+    const consider = (x: number, y: number, z: number, r: number) => {
+      const dx = x - ox;
+      const dy = y - oy;
+      const dz = z - oz;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist < 0.6) return;
+      const dot = (dx * fx + dy * fy + dz * fz) / dist;
+      const ang = Math.acos(clamp(dot, -1, 1));
+      const gap = Math.max(0, ang - Math.atan2(r, dist));
+      if (gap > cone) return;
+      if (!best || gap < best.gap) best = { x, y, z, gap };
+    };
+    for (const t of this.targets) {
+      if (t.alive) consider(t.pos.x, t.pos.y, t.pos.z, t.radius);
+    }
+    for (const b of this.bots) {
+      if (b.dead || this.clock - b.bornAt < 0) continue;
+      consider(b.pos.x, b.pos.y + 1.05, b.pos.z, 0.5);
+      consider(b.pos.x, b.pos.y + 1.86, b.pos.z, b.headR);
+    }
+    return best;
+  }
+
+  /** Touch slowdown while the crosshair rests on a target. 0 when assist is off. */
+  private aimAssistSlow(): number {
+    if (!this.touchMode) return 0;
+    const p = this.assistParams();
+    if (!p) return 0;
+    const window = 1.6;
+    const t = this.findAssistTarget(window);
+    if (!t) return 0;
+    const prox = clamp(1 - t.gap / THREE.MathUtils.degToRad(window), 0, 1);
+    return p.slow * prox;
+  }
+
+  /** Gentle pull toward the nearest target while the player is actively aiming; never snaps or tracks alone. */
+  private applyAimAssist(dt: number): void {
+    if (!this.touchMode) return;
+    if (this.phase !== 'playing' || this.isPlayerDowned()) return;
+    const p = this.assistParams();
+    if (!p) return;
+    // Only while the finger is actually dragging: a resting thumb must not centre the view by itself.
+    if (this.clock - this.lastTouchLookAt > 0.14) return;
+    const t = this.findAssistTarget(p.cone);
+    if (!t) return;
+    const yaw = this.player.yaw + this.recYaw;
+    const lim = Math.PI / 2 - 0.02;
+    const pitch = clamp(this.player.pitch + this.recPitch, -lim, lim);
+    const dx = t.x - this.player.pos.x;
+    const dy = t.y - (this.player.pos.y + EYE);
+    const dz = t.z - this.player.pos.z;
+    const dist = Math.hypot(dx, dy, dz) || 1;
+    const wantYaw = Math.atan2(-dx, -dz);
+    const wantPitch = Math.asin(clamp(dy / dist, -1, 1));
+    let eYaw = wantYaw - yaw;
+    while (eYaw > Math.PI) eYaw -= Math.PI * 2;
+    while (eYaw < -Math.PI) eYaw += Math.PI * 2;
+    const ePitch = wantPitch - pitch;
+    const err = Math.hypot(eYaw, ePitch);
+    if (err < 0.0008) return;
+    const k = 1 - Math.exp(-p.pull * dt);
+    let dYaw = eYaw * k;
+    let dPitch = ePitch * k;
+    const step = Math.hypot(dYaw, dPitch);
+    const maxStep = p.max * dt;
+    if (step > maxStep) {
+      const s = maxStep / step;
+      dYaw *= s;
+      dPitch *= s;
+    }
+    this.player.yaw += dYaw;
+    this.player.pitch = clamp(this.player.pitch + dPitch, -lim, lim);
+  }
+
+  /** Is the crosshair ray (recoil included, weapon spread excluded) on a live target? */
+  private crosshairOnValidTarget(): boolean {
+    const lim = Math.PI / 2 - 0.02;
+    const yaw = this.player.yaw + this.recYaw;
+    const pitch = clamp(this.player.pitch + this.recPitch, -lim, lim);
+    const cp = Math.cos(pitch);
+    const dir = this.tmpG.set(-Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp);
+    const origin = this.tmpF.set(this.camera.position.x, this.camera.position.y, this.camera.position.z);
+    const hit = this.castRay(origin, dir);
+    return hit.kind === 'sphere' || hit.kind === 'bot';
+  }
+
+  /** Auto-shoot: fire only while the crosshair is on a valid target. tryFire enforces rate, ammo and reloads. */
+  private updateAutoShoot(): void {
+    const on = this.settings.autoShoot && this.phase === 'playing' && !this.isPlayerDowned();
+    if (!on) {
+      this.autoShooting = false;
+      return;
+    }
+    if (this.crosshairOnValidTarget()) {
+      this.autoShooting = true;
+      this.tryFire();
+    } else {
+      this.autoShooting = false;
+    }
+  }
+
+  /* ================================================================ */
   /* Weapon state + viewmodel                                          */
   /* ================================================================ */
 
@@ -1161,7 +1460,7 @@ export class GameEngine {
   }
 
   private isPlayerDowned(): boolean {
-    return this.config?.mode === 'bots' && this.phase === 'playing' && this.clock < this.combat.downUntil;
+    return this.config?.mode === 'arena' && this.phase === 'playing' && this.clock < this.combat.downUntil;
   }
 
   private scopeActive(): boolean {
@@ -1176,7 +1475,7 @@ export class GameEngine {
     (Object.keys(this.models) as WeaponId[]).forEach((id) => {
       const m = this.models[id];
       let vis = showCurrent && id === this.currentWeapon;
-      if (vis && id === 'marshal' && (this.phase === 'playing' || this.phase === 'countdown') && this.scopeActive()) vis = false;
+      if (vis && id === 'zenith' && (this.phase === 'playing' || this.phase === 'countdown') && this.scopeActive()) vis = false;
       m.group.visible = vis;
     });
   }
@@ -1671,10 +1970,10 @@ export class GameEngine {
       return;
     }
 
-    // one-hit modes: gridshot, precision, reaction, flick
+    // one-hit modes: volley, precision, reaction, flick
     const held = Math.max(0, this.elapsed - t.spawnTime);
     let base = 0;
-    if (mode === 'gridshot') {
+    if (mode === 'volley') {
       base = 140 + 110 * clamp(1 - held / 2.4, 0, 1) + (head ? 60 : 0);
     } else if (mode === 'precision') {
       const dist = Math.hypot(t.pos.x - this.player.pos.x, t.pos.z - this.player.pos.z);
@@ -1769,10 +2068,10 @@ export class GameEngine {
     b.visual.hpMat.color.setHex(regenerating ? 0x6fe3a1 : frac < 0.35 ? 0xff7a45 : b.accent);
   }
 
-  /* ---------------- Bot Arena: player health ---------------- */
+  /* ---------------- Arena: player health ---------------- */
 
   private updatePlayerCombat(): void {
-    if (this.config?.mode !== 'bots') return;
+    if (this.config?.mode !== 'arena') return;
     const c = this.combat;
     if (c.hp <= 0 && this.clock >= c.downUntil) {
       c.hp = c.maxHp;
@@ -1940,7 +2239,7 @@ export class GameEngine {
   private initMode(): void {
     const mode = this.config!.mode;
     const d = this.config!.difficulty;
-    if (mode === 'gridshot') {
+    if (mode === 'volley') {
       const n = this.gridDesired();
       for (let i = 0; i < n; i++) this.spawnGridTarget();
     } else if (mode === 'precision') {
@@ -1957,7 +2256,7 @@ export class GameEngine {
       this.reaction.nextAt = this.clock + rand(0.85, 1.5) / d.spawnRateMult;
     } else if (mode === 'flick') {
       this.spawnFlickTarget();
-    } else if (mode === 'bots') {
+    } else if (mode === 'arena') {
       const n = this.botsDesired();
       for (let i = 0; i < n; i++) this.spawnBot(0.09 * i);
     }
@@ -1967,7 +2266,7 @@ export class GameEngine {
     const mode = this.config!.mode;
     const d = this.config!.difficulty;
 
-    if (mode === 'gridshot') {
+    if (mode === 'volley') {
       const desired = this.gridDesired();
       while (this.targets.length < desired) this.spawnGridTarget();
     } else if (mode === 'precision') {
@@ -1984,7 +2283,7 @@ export class GameEngine {
       this.updateReaction();
     } else if (mode === 'flick') {
       if (this.targets.length === 0 && this.clock >= this.flick.nextAt) this.spawnFlickTarget();
-    } else if (mode === 'bots') {
+    } else if (mode === 'arena') {
       this.updateBots(dt);
     }
 
@@ -1992,7 +2291,7 @@ export class GameEngine {
     void d;
   }
 
-  /* ---------------- Gridshot ---------------- */
+  /* ---------------- Volley ---------------- */
 
   private gridDesired(): number {
     const d = this.config!.difficulty;
@@ -2242,7 +2541,7 @@ export class GameEngine {
     this.flick.prevDir = dir;
   }
 
-  /* ---------------- Bot Arena ---------------- */
+  /* ---------------- Arena ---------------- */
 
   private botsDesired(): number {
     const d = this.config!.difficulty;
@@ -2743,6 +3042,9 @@ export class GameEngine {
       scoped: this.scopeActive(),
       adaptive: this.reaction.adapt,
       fps: this.fps,
+      ads: this.adsT > 0.5,
+      autoShoot: this.settings.autoShoot,
+      autoShooting: this.autoShooting,
     };
     this.callbacks.onHud(hud);
   }

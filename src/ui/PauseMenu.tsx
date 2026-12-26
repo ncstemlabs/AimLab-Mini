@@ -13,6 +13,7 @@ export function PauseMenu({
   onQuit,
   sensitivity,
   onSensitivity,
+  touch = false,
 }: {
   hud: HudState | null;
   lockMsg: string | null;
@@ -22,13 +23,18 @@ export function PauseMenu({
   onQuit: () => void;
   sensitivity: number;
   onSensitivity: (v: number) => void;
+  touch?: boolean;
 }) {
-  // Browsers briefly block pointer re-lock right after ESC. Hold Resume for a beat.
-  const [canResume, setCanResume] = useState(false);
+  // Browsers briefly block pointer re-lock right after ESC. Hold Resume for a beat (touch needs no lock).
+  const [canResume, setCanResume] = useState(touch);
   useEffect(() => {
+    if (touch) {
+      setCanResume(true);
+      return;
+    }
     const id = window.setTimeout(() => setCanResume(true), 1000);
     return () => window.clearTimeout(id);
-  }, []);
+  }, [touch]);
 
   const modeName = hud ? MODES[hud.mode].name : 'Session';
   const score = hud ? hud.score : 0;
@@ -46,7 +52,7 @@ export function PauseMenu({
             {modeName}
             {hud && <span> · {hud.difficultyName}</span>}
           </h2>
-          <p>Your cursor is released. The timer, targets and bots are frozen.</p>
+          <p>{touch ? 'Touch play is paused. The timer, targets and bots are frozen.' : 'Your cursor is released. The timer, targets and bots are frozen.'}</p>
         </div>
 
         <div className="pause-stats">
@@ -65,7 +71,16 @@ export function PauseMenu({
         </div>
 
         <div className="pause-quick">
-          <Slider label="Mouse sensitivity" value={sensitivity} min={0.1} max={3} step={0.01} onChange={onSensitivity} format={(v) => v.toFixed(2)} hint="Adjust live, then jump straight back in." />
+          <Slider
+            label={touch ? 'Touch sensitivity' : 'Mouse sensitivity'}
+            value={sensitivity}
+            min={touch ? 0.3 : 0.1}
+            max={touch ? 2.5 : 3}
+            step={touch ? 0.05 : 0.01}
+            onChange={onSensitivity}
+            format={(v) => v.toFixed(2)}
+            hint="Adjust live, then jump straight back in."
+          />
         </div>
 
         {lockMsg && (
@@ -85,7 +100,7 @@ export function PauseMenu({
             onMouseEnter={() => sfx.hover()}
           >
             <Icon name="play" size={18} />
-            <span>{canResume ? 'RESUME SESSION' : 'PREPARING MOUSE CAPTURE…'}</span>
+            <span>{touch ? 'RESUME SESSION' : canResume ? 'RESUME SESSION' : 'PREPARING MOUSE CAPTURE…'}</span>
           </button>
           <div className="pause-sub-actions">
             <button className="btn btn-secondary btn-md" onMouseEnter={() => sfx.hover()} onClick={() => { sfx.click(); onRestart(); }}>

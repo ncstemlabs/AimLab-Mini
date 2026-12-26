@@ -1,7 +1,7 @@
 import { DEFAULT_CUSTOM, DEFAULT_SETTINGS, DIFFICULTIES, MODES, WEAPONS, defaultProfile, getSkin, isSkinUnlocked, levelInfo } from './config';
 import type { DifficultyId, ModeId, ModeRecord, Profile, WeaponId, WeaponRecord } from './types';
 
-const STORAGE_KEY = 'deadshot.profile.v1';
+const STORAGE_KEY = 'vector.profile.v1';
 
 function isObj(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -13,6 +13,8 @@ export function sanitizeProfile(raw: unknown): Profile {
 
   const num = (v: unknown, fallback: number, min: number, max: number) =>
     typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallback;
+  const oneOf = <T extends string>(v: unknown, allowed: readonly T[], fallback: T): T =>
+    typeof v === 'string' && (allowed as readonly string[]).includes(v) ? (v as T) : fallback;
 
   if (typeof raw.xp === 'number' && Number.isFinite(raw.xp)) base.xp = Math.max(0, Math.floor(raw.xp));
 
@@ -29,6 +31,16 @@ export function sanitizeProfile(raw: unknown): Profile {
     base.settings.volWeapons = num(s.volWeapons, base.settings.volWeapons, 0, 1);
     base.settings.volUi = num(s.volUi, base.settings.volUi, 0, 1);
     base.settings.volAmbient = num(s.volAmbient, base.settings.volAmbient, 0, 1);
+    base.settings.controlScheme = oneOf(s.controlScheme, ['auto', 'touch', 'desktop'] as const, base.settings.controlScheme);
+    base.settings.aimAssist = oneOf(s.aimAssist, ['off', 'low', 'medium', 'high'] as const, base.settings.aimAssist);
+    base.settings.autoShoot = typeof s.autoShoot === 'boolean' ? s.autoShoot : base.settings.autoShoot;
+    base.settings.touchSensitivity = num(s.touchSensitivity, base.settings.touchSensitivity, 0.3, 2.5);
+    base.settings.joystickSize = num(s.joystickSize, base.settings.joystickSize, 0.7, 1.5);
+    base.settings.buttonSize = num(s.buttonSize, base.settings.buttonSize, 0.7, 1.5);
+    base.settings.buttonOpacity = num(s.buttonOpacity, base.settings.buttonOpacity, 0.25, 1);
+    base.settings.touchLayout = oneOf(s.touchLayout, ['right', 'left'] as const, base.settings.touchLayout);
+    base.settings.hudLayout = oneOf(s.hudLayout, ['standard', 'compact'] as const, base.settings.hudLayout);
+    base.settings.graphicsQuality = oneOf(s.graphicsQuality, ['auto', 'low', 'medium', 'high'] as const, base.settings.graphicsQuality);
     if (isObj(s.crosshair)) {
       const c = s.crosshair;
       base.settings.crosshair.color = typeof c.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(c.color) ? c.color : base.settings.crosshair.color;
@@ -42,10 +54,10 @@ export function sanitizeProfile(raw: unknown): Profile {
   // selected
   if (isObj(raw.selected)) {
     const sel = raw.selected;
-    if (sel.mode === 'gridshot' || sel.mode === 'precision' || sel.mode === 'tracking' || sel.mode === 'reaction' || sel.mode === 'flick' || sel.mode === 'bots') {
+    if (sel.mode === 'volley' || sel.mode === 'precision' || sel.mode === 'tracking' || sel.mode === 'reaction' || sel.mode === 'flick' || sel.mode === 'arena') {
       base.selected.mode = sel.mode;
     }
-    if (sel.weapon === 'phantom' || sel.weapon === 'vandal' || sel.weapon === 'sheriff' || sel.weapon === 'spectre' || sel.weapon === 'marshal') {
+    if (sel.weapon === 'lumen' || sel.weapon === 'tempo' || sel.weapon === 'ember' || sel.weapon === 'drift' || sel.weapon === 'zenith') {
       base.selected.weapon = sel.weapon;
     }
     if (sel.difficulty === 'beginner' || sel.difficulty === 'normal' || sel.difficulty === 'hard' || sel.difficulty === 'insane' || sel.difficulty === 'demon' || sel.difficulty === 'custom') {

@@ -133,6 +133,53 @@ const PATHS: Record<string, JSX.Element> = {
   spark: <path d="M12 2.8 14 10l7.2 2-7.2 2-2 7.2-2-7.2L2.8 12 10 10l2-7.2z" />,
   shield: <path d="M12 3 19 6v5.5c0 4.4-3 7.6-7 9.5-4-1.9-7-5.1-7-9.5V6l7-3z" />,
   crown: <path d="M4 17.5 3 7l5.2 4L12 4l3.8 7L21 7l-1 10.5H4z" />,
+  pause: (
+    <>
+      <rect x="6.5" y="5" width="3.8" height="14" rx="1.1" fill="currentColor" stroke="none" />
+      <rect x="13.7" y="5" width="3.8" height="14" rx="1.1" fill="currentColor" stroke="none" />
+    </>
+  ),
+  ads: (
+    <>
+      <circle cx="12" cy="12" r="7" />
+      <circle cx="12" cy="12" r="2" />
+      <path d="M12 2.8v3.4M12 17.8v3.4M2.8 12h3.4M17.8 12h3.4" />
+    </>
+  ),
+  jump: <path d="M6 14.5 12 8l6 6.5M12 8v11" />,
+  reload: (
+    <>
+      <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3" />
+      <path d="M19.5 4v4.5H15" />
+    </>
+  ),
+  swap: <path d="M4 8h14M15 4.5 18.5 8 15 11.5M20 16H6M9 12.5 5.5 16 9 19.5" />,
+  fire: (
+    <>
+      <circle cx="12" cy="12" r="6.4" />
+      <path d="M12 1.8v4M12 18.2v4M1.8 12h4M18.2 12h4" />
+      <circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none" />
+    </>
+  ),
+  touch: <path d="M9 11.5V5.8a1.8 1.8 0 0 1 3.6 0v4.9l4.6 1.2a2 2 0 0 1 1.4 2.3l-.8 4.2a2.6 2.6 0 0 1-2.5 2.1h-4.2a2.6 2.6 0 0 1-2-.9l-3.7-4.7a1.7 1.7 0 0 1 2.6-2.2L9 14.1" />,
+  phone: (
+    <>
+      <rect x="7" y="2.5" width="10" height="19" rx="2.4" />
+      <path d="M10.8 18.6h2.4" />
+    </>
+  ),
+  tablet: (
+    <>
+      <rect x="4.5" y="3" width="15" height="18" rx="2.4" />
+      <path d="M10.8 18h2.4" />
+    </>
+  ),
+  monitor: (
+    <>
+      <rect x="3" y="4.5" width="18" height="12" rx="2" />
+      <path d="M8.5 20h7M12 16.5V20" />
+    </>
+  ),
 };
 
 const FILLED: Record<string, boolean> = { play: true };
@@ -159,17 +206,18 @@ export function Icon({ name, size = 20, className, style, strokeWidth = 1.7 }: {
 }
 
 export function ModeIcon({ mode, size = 22, className }: { mode: string; size?: number; className?: string }) {
-  const map: Record<string, string> = { gridshot: 'grid', precision: 'precision', tracking: 'tracking', reaction: 'reaction', flick: 'flick', bots: 'bot' };
+  const map: Record<string, string> = { volley: 'grid', precision: 'precision', tracking: 'tracking', reaction: 'reaction', flick: 'flick', arena: 'bot' };
   return <Icon name={map[mode] ?? 'target'} size={size} className={className} />;
 }
 
+/** VECTOR mark: a two-tone geometric V with a signal accent. */
 export function LogoMark({ size = 30 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 48 48" fill="none" aria-hidden="true">
-      <circle cx="24" cy="24" r="12.5" stroke="#3f8cff" strokeWidth="3" />
-      <circle cx="24" cy="24" r="3.4" fill="#ff8a3d" />
-      <path d="M24 4v10M24 34v10M4 24h10M34 24h10" stroke="#eef3fa" strokeWidth="3" strokeLinecap="round" />
-      <path d="M24 14v4.5M24 29.5V34M14 24h4.5M29.5 24H34" stroke="#eef3fa" strokeWidth="2" strokeLinecap="round" opacity=".55" />
+      <rect x="1" y="1" width="46" height="46" rx="13" fill="#0b1322" stroke="rgba(140, 180, 255, 0.22)" />
+      <path d="M10 11h8.4L24 28.6V38h-2.9L10 11z" fill="#eef4ff" />
+      <path d="M24 28.6 30.4 11h8.4L26.9 38H24V28.6z" fill="#4da3ff" />
+      <rect x="35.8" y="5.6" width="4.4" height="4.4" rx="0.9" fill="#c8ff3a" />
     </svg>
   );
 }

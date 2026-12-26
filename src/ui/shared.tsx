@@ -170,6 +170,49 @@ export function Toggle({ label, description, checked, onChange }: { label: strin
   );
 }
 
+export function Segmented<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+  hint,
+}: {
+  label: string;
+  value: T;
+  options: { value: T; label: string }[];
+  onChange: (v: T) => void;
+  hint?: string;
+}) {
+  return (
+    <div className="ctl">
+      <div className="ctl-head">
+        <span className="ctl-label">{label}</span>
+      </div>
+      <div className="seg" role="group" aria-label={label}>
+        {options.map((o) => {
+          const on = o.value === value;
+          return (
+            <button
+              key={o.value}
+              type="button"
+              className={`seg-btn ${on ? 'active' : ''}`}
+              aria-pressed={on}
+              onClick={() => {
+                if (on) return;
+                sfx.click();
+                onChange(o.value);
+              }}
+            >
+              {o.label}
+            </button>
+          );
+        })}
+      </div>
+      {hint && <span className="ctl-hint">{hint}</span>}
+    </div>
+  );
+}
+
 export function ScreenHeader({ eyebrow, title, sub, right }: { eyebrow: string; title: string; sub?: string; right?: ReactNode }) {
   return (
     <header className="screen-header">

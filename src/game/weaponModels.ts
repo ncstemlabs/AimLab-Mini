@@ -118,7 +118,7 @@ function buildFlash(parent: THREE.Object3D, pos: THREE.Vector3, kind: FlashKind,
 /* Weapon builders                                                     */
 /* ------------------------------------------------------------------ */
 
-function buildPhantom(mats: ReturnType<typeof makeMats>): { group: THREE.Group; parts: WeaponModel['parts']; muzzleZ: number } {
+function buildLumen(mats: ReturnType<typeof makeMats>): { group: THREE.Group; parts: WeaponModel['parts']; muzzleZ: number } {
   const { body, secondary, accent } = mats;
   const g = new THREE.Group();
 
@@ -167,7 +167,7 @@ function buildPhantom(mats: ReturnType<typeof makeMats>): { group: THREE.Group; 
   return { group: g, parts: { mag, bolt }, muzzleZ: -0.86 };
 }
 
-function buildVandal(mats: ReturnType<typeof makeMats>): { group: THREE.Group; parts: WeaponModel['parts']; muzzleZ: number } {
+function buildTempo(mats: ReturnType<typeof makeMats>): { group: THREE.Group; parts: WeaponModel['parts']; muzzleZ: number } {
   const { body, secondary, accent } = mats;
   const g = new THREE.Group();
 
@@ -223,7 +223,7 @@ function buildVandal(mats: ReturnType<typeof makeMats>): { group: THREE.Group; p
   return { group: g, parts: { mag, bolt }, muzzleZ: -1.02 };
 }
 
-function buildSheriff(mats: ReturnType<typeof makeMats>): { group: THREE.Group; parts: WeaponModel['parts']; muzzleZ: number } {
+function buildEmber(mats: ReturnType<typeof makeMats>): { group: THREE.Group; parts: WeaponModel['parts']; muzzleZ: number } {
   const { body, secondary, accent } = mats;
   const g = new THREE.Group();
 
@@ -262,7 +262,7 @@ function buildSheriff(mats: ReturnType<typeof makeMats>): { group: THREE.Group; 
   return { group: g, parts: { spin: cyl, hammer }, muzzleZ: -0.47 };
 }
 
-function buildSpectre(mats: ReturnType<typeof makeMats>): { group: THREE.Group; parts: WeaponModel['parts']; muzzleZ: number } {
+function buildDrift(mats: ReturnType<typeof makeMats>): { group: THREE.Group; parts: WeaponModel['parts']; muzzleZ: number } {
   const { body, secondary, accent } = mats;
   const g = new THREE.Group();
 
@@ -320,7 +320,7 @@ function buildSpectre(mats: ReturnType<typeof makeMats>): { group: THREE.Group; 
   return { group: g, parts: { mag, bolt }, muzzleZ: -0.53 };
 }
 
-function buildMarshal(mats: ReturnType<typeof makeMats>): { group: THREE.Group; parts: WeaponModel['parts']; muzzleZ: number } {
+function buildZenith(mats: ReturnType<typeof makeMats>): { group: THREE.Group; parts: WeaponModel['parts']; muzzleZ: number } {
   const { body, secondary, accent } = mats;
   const g = new THREE.Group();
 
@@ -389,7 +389,7 @@ export function buildWeaponModel(id: WeaponId, skinId: string): WeaponModel {
   const skin = getSkin(id, skinId);
   const mats = makeMats(skin);
   const built =
-    id === 'phantom' ? buildPhantom(mats) : id === 'vandal' ? buildVandal(mats) : id === 'sheriff' ? buildSheriff(mats) : id === 'spectre' ? buildSpectre(mats) : buildMarshal(mats);
+    id === 'lumen' ? buildLumen(mats) : id === 'tempo' ? buildTempo(mats) : id === 'ember' ? buildEmber(mats) : id === 'drift' ? buildDrift(mats) : buildZenith(mats);
 
   const group = new THREE.Group();
   group.add(built.group);
@@ -400,16 +400,16 @@ export function buildWeaponModel(id: WeaponId, skinId: string): WeaponModel {
 
   let flash;
   switch (id) {
-    case 'phantom':
+    case 'lumen':
       flash = buildFlash(muzzle, new THREE.Vector3(0, 0, -0.02), 'star4', 0xbfe0ff, 0.36, 0.36, 60, 0.055);
       break;
-    case 'vandal':
+    case 'tempo':
       flash = buildFlash(muzzle, new THREE.Vector3(0, 0, -0.03), 'lance', 0xffd9a8, 0.56, 0.34, 90, 0.07);
       break;
-    case 'sheriff':
+    case 'ember':
       flash = buildFlash(muzzle, new THREE.Vector3(0, 0, -0.03), 'cannon', 0xffb066, 0.58, 0.58, 120, 0.085);
       break;
-    case 'spectre':
+    case 'drift':
       flash = buildFlash(muzzle, new THREE.Vector3(0, 0, -0.02), 'burst3', 0xa8e4ff, 0.26, 0.26, 55, 0.045);
       break;
     default:
@@ -419,20 +419,20 @@ export function buildWeaponModel(id: WeaponId, skinId: string): WeaponModel {
 
   // per-weapon viewmodel poses
   const poses: Record<WeaponId, { hip: [number, number, number, number, number, number]; ads: [number, number, number]; }> = {
-    phantom: { hip: [0.245, -0.258, -0.62, 0.02, 0.085, 0.0], ads: [0, -0.168, -0.66] },
-    vandal: { hip: [0.25, -0.27, -0.68, 0.02, 0.075, 0.0], ads: [0, -0.158, -0.74] },
-    sheriff: { hip: [0.225, -0.238, -0.54, 0.03, 0.06, 0.0], ads: [0, -0.122, -0.56] },
-    spectre: { hip: [0.24, -0.255, -0.56, 0.02, 0.085, 0.0], ads: [0, -0.182, -0.6] },
-    marshal: { hip: [0.265, -0.28, -0.64, 0.02, 0.065, 0.0], ads: [0, -0.188, -0.68] },
+    lumen: { hip: [0.245, -0.258, -0.62, 0.02, 0.085, 0.0], ads: [0, -0.168, -0.66] },
+    tempo: { hip: [0.25, -0.27, -0.68, 0.02, 0.075, 0.0], ads: [0, -0.158, -0.74] },
+    ember: { hip: [0.225, -0.238, -0.54, 0.03, 0.06, 0.0], ads: [0, -0.122, -0.56] },
+    drift: { hip: [0.24, -0.255, -0.56, 0.02, 0.085, 0.0], ads: [0, -0.182, -0.6] },
+    zenith: { hip: [0.265, -0.28, -0.64, 0.02, 0.065, 0.0], ads: [0, -0.188, -0.68] },
   };
   const p = poses[id];
 
   const reloadProfiles: Record<WeaponId, { tiltZ: number; tiltX: number; dip: number }> = {
-    phantom: { tiltZ: 0.42, tiltX: 0.16, dip: 0.055 },
-    vandal: { tiltZ: 0.36, tiltX: 0.14, dip: 0.05 },
-    sheriff: { tiltZ: 0.62, tiltX: 0.22, dip: 0.04 },
-    spectre: { tiltZ: 0.34, tiltX: 0.14, dip: 0.05 },
-    marshal: { tiltZ: 0.5, tiltX: 0.18, dip: 0.06 },
+    lumen: { tiltZ: 0.42, tiltX: 0.16, dip: 0.055 },
+    tempo: { tiltZ: 0.36, tiltX: 0.14, dip: 0.05 },
+    ember: { tiltZ: 0.62, tiltX: 0.22, dip: 0.04 },
+    drift: { tiltZ: 0.34, tiltX: 0.14, dip: 0.05 },
+    zenith: { tiltZ: 0.5, tiltX: 0.18, dip: 0.06 },
   };
 
   return {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   MODES,
   MODE_ORDER,
@@ -11,6 +11,7 @@ import {
   resolveDifficulty,
   unlockedForLevels,
 } from './game/config';
+import { detectDeviceKind, resolveControlScheme } from './game/device';
 import type {
   EnginePhase,
   HistoryEntry,
@@ -33,6 +34,7 @@ import { DifficultyScreen } from './ui/DifficultyScreen';
 import { StatsScreen } from './ui/StatsScreen';
 import { SettingsScreen } from './ui/SettingsScreen';
 import { Hud } from './ui/Hud';
+import { TouchControls } from './ui/TouchControls';
 import { PauseMenu } from './ui/PauseMenu';
 import { Results } from './ui/Results';
 import { Icon } from './ui/icons';
@@ -64,6 +66,8 @@ export default function App() {
   const [hud, setHud] = useState<HudState | null>(null);
   const [result, setResult] = useState<ResultView | null>(null);
   const [lockMsg, setLockMsg] = useState<string | null>(null);
+  const deviceKind = useMemo(() => detectDeviceKind(), []);
+  const touchMode = resolveControlScheme(profile.settings.controlScheme, deviceKind) === 'touch';
 
   const updateProfile = useCallback((fn: (p: Profile) => Profile) => {
     const next = fn(profileRef.current);
@@ -216,7 +220,7 @@ export default function App() {
       onLockError: (msg) => setLockMsg(msg),
     });
     // expose for smoke tests only
-    (window as unknown as { __deadshot?: unknown }).__deadshot = engine;
+    (window as unknown as { __vector?: unknown }).__vector = engine;
     return () => {
       engine.dispose();
       engineRef.current = null;
@@ -276,6 +280,7 @@ export default function App() {
       skins: { ...p.skins },
       settings: p.settings,
       duration: difficulty.duration,
+      touch: resolveControlScheme(p.settings.controlScheme, detectDeviceKind()) === 'touch',
     };
     audio.init();
     audio.uiDeploy();
@@ -332,27 +337,36 @@ export default function App() {
   const curDiff = resolveDifficulty(profile.selected.difficulty, profile.selected.custom, profile.selected.mode);
 
   return (
-    <div className="app">
+    <div className="app" data-touch={touchMode ? 'true' : 'false'} data-device={deviceKind}>
       <canvas ref={canvasRef} className="game-canvas" />
       <div ref={fxRef} className="fx-root" />
 
       {screen !== 'game' && (
         <div className="menu-shell">
-          <Sidebar profile={profile} screen={screen} onNavigate={navigate} />
+          <Sidebar profile={profile} screen={screen} onNavigate={navigate} touch={touchMode} />
           <main className={`page page-${screen}`}>
-            {screen === 'menu' && <HomeOverlay profile={profile} onStart={startSession} />}
+            {screen === 'menu' && <HomeOverlay profile={profile} onStart={startSession} touch={touchMode} />}
             {screen === 'modes' && <ModeSelect profile={profile} onSelectMode={selectMode} onStart={startSession} />}
             {screen === 'loadout' && <Loadout profile={profile} updateProfile={updateProfile} />}
             {screen === 'difficulty' && <DifficultyScreen profile={profile} updateProfile={updateProfile} />}
             {screen === 'stats' && <StatsScreen profile={profile} />}
-            {screen === 'settings' && <SettingsScreen profile={profile} updateProfile={updateProfile} onReset={resetAll} />}
+            {screen === 'settings' && <SettingsScreen profile={profile} updateProfile={updateProfile} onReset={resetAll} device={deviceKind} />}
           </main>
         </div>
       )}
 
       {screen === 'game' && (
         <>
-          {(phase === 'playing' || phase === 'countdown' || phase === 'paused') && <Hud hud={hud} />}
+          {(phase === 'playing' || phase === 'countdown' || phase === 'paused') && <Hud hud={hud} touch={touchMode} layout={profile.settings.hudLayout} />}
+
+          {touchMode && engineRef.current && (phase === 'playing' || phase === 'countdown') && (
+            <TouchControls
+              engine={engineRef.current}
+              settings={profile.settings}
+              hud={hud}
+              onToggleAutoShoot={() => updateProfile((p) => ({ ...p, settings: { ...p.settings, autoShoot: !p.settings.autoShoot } }))}
+            />
+          )}
 
           {phase === 'awaiting' && (
             <div className="overlay lock-overlay" onClick={retryLock}>
@@ -394,8 +408,14 @@ export default function App() {
               onRestart={startSession}
               onEnd={() => engineRef.current?.endEarly()}
               onQuit={() => navigate('menu')}
-              sensitivity={profile.settings.sensitivity}
-              onSensitivity={(v) => updateProfile((p) => ({ ...p, settings: { ...p.settings, sensitivity: v } }))}
+              touch={touchMode}
+              sensitivity={touchMode ? profile.settings.touchSensitivity : profile.settings.sensitivity}
+              onSensitivity={(v) =>
+                updateProfile((p) => ({
+                  ...p,
+                  settings: touchMode ? { ...p.settings, touchSensitivity: v } : { ...p.settings, sensitivity: v },
+                }))
+              }
             />
           )}
 

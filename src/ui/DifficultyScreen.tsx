@@ -145,7 +145,7 @@ export function DifficultyScreen({ profile, updateProfile }: { profile: Profile;
           <div className="custom-head">
             <div>
               <div className="eyebrow">CUSTOM DIFFICULTY</div>
-              <h3>Build your own protocol</h3>
+              <h3>Build your own ruleset</h3>
             </div>
             <button
               className="btn btn-ghost btn-sm"
@@ -197,7 +197,7 @@ export function DifficultyScreen({ profile, updateProfile }: { profile: Profile;
               step={CUSTOM_LIMITS.count.step}
               onChange={(v) => setCustom({ count: Math.round(v) })}
               format={(v) => `${Math.round(v)}`}
-              hint="Gridshot/Precision targets and Bot Arena headcount."
+              hint="Volley/Precision targets and Arena headcount."
             />
             <Slider
               label="Session duration"

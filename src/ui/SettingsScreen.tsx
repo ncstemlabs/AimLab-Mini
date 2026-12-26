@@ -1,21 +1,27 @@
 import { useState } from 'react';
-import { CROSSHAIR_COLORS, DEFAULT_SETTINGS } from '../game/config';
+import { CROSSHAIR_COLORS, defaultSettings } from '../game/config';
+import { deviceLabel, resolveControlScheme, resolveQuality, type DeviceKind } from '../game/device';
 import type { CrosshairSettings, Profile, Settings } from '../game/types';
 import { Icon } from './icons';
-import { Slider, Toggle, sfx } from './shared';
+import { Segmented, Slider, Toggle, sfx } from './shared';
 
 export function SettingsScreen({
   profile,
   updateProfile,
   onReset,
+  device,
 }: {
   profile: Profile;
   updateProfile: (fn: (p: Profile) => Profile) => void;
   onReset: () => void;
+  device: DeviceKind;
 }) {
   const s = profile.settings;
   const c = s.crosshair;
   const [confirmReset, setConfirmReset] = useState(false);
+  const activeScheme = resolveControlScheme(s.controlScheme, device);
+  const quality = resolveQuality(s.graphicsQuality, device);
+  const deviceIcon = device === 'mobile' ? 'phone' : device === 'tablet' ? 'tablet' : 'monitor';
 
   const setSettings = (patch: Partial<Settings>) => updateProfile((p) => ({ ...p, settings: { ...p.settings, ...patch } }));
   const setCross = (patch: Partial<CrosshairSettings>) => updateProfile((p) => ({ ...p, settings: { ...p.settings, crosshair: { ...p.settings.crosshair, ...patch } } }));
@@ -36,7 +42,7 @@ export function SettingsScreen({
           onMouseEnter={() => sfx.hover()}
           onClick={() => {
             sfx.back();
-            updateProfile((p) => ({ ...p, settings: { ...DEFAULT_SETTINGS, crosshair: { ...DEFAULT_SETTINGS.crosshair } } }));
+            updateProfile((p) => ({ ...p, settings: defaultSettings(device) }));
           }}
         >
           <Icon name="refresh" size={14} /> <span>RESTORE DEFAULTS</span>
@@ -54,6 +60,90 @@ export function SettingsScreen({
           <Slider label="Mouse sensitivity" value={s.sensitivity} min={0.1} max={3} step={0.01} onChange={(v) => setSettings({ sensitivity: v })} format={(v) => v.toFixed(2)} hint="Raw mouse input. No smoothing or acceleration." />
           <Slider label="ADS sensitivity" value={s.adsSensitivity} min={0.2} max={1.8} step={0.05} onChange={(v) => setSettings({ adsSensitivity: v })} format={(v) => `×${v.toFixed(2)}`} hint="Extra multiplier while aiming down sights. Scales with zoom." />
           <Slider label="Field of view" value={s.fov} min={60} max={110} step={1} onChange={(v) => setSettings({ fov: Math.round(v) })} format={(v) => `${Math.round(v)}°`} hint="Vertical FOV. Lower is more zoomed in." />
+        </section>
+
+        <section className="panel-card settings-card settings-controls">
+          <div className="panel-card-head">
+            <h3>
+              <Icon name={deviceIcon} size={16} /> Controls
+            </h3>
+            <span>Device-aware setup</span>
+          </div>
+          <div className="device-row">
+            <span className="device-badge">
+              <Icon name={deviceIcon} size={15} /> {deviceLabel(device)} detected
+            </span>
+            <span className="device-active">Active: {activeScheme === 'touch' ? 'Touch controls' : 'Keyboard + mouse'}</span>
+          </div>
+          <Segmented
+            label="Control scheme"
+            value={s.controlScheme}
+            onChange={(v) => setSettings({ controlScheme: v })}
+            options={[
+              { value: 'auto', label: 'AUTO' },
+              { value: 'touch', label: 'TOUCH' },
+              { value: 'desktop', label: 'KEYBOARD + MOUSE' },
+            ]}
+            hint={
+              s.controlScheme === 'auto'
+                ? `Auto uses ${device === 'desktop' ? 'keyboard + mouse' : 'touch controls'} on this device. Pick either scheme to override it.`
+                : 'Manual override. Touch shows on-screen controls; keyboard + mouse captures the pointer.'
+            }
+          />
+          <Segmented
+            label="Aim assist"
+            value={s.aimAssist}
+            onChange={(v) => setSettings({ aimAssist: v })}
+            options={[
+              { value: 'off', label: 'OFF' },
+              { value: 'low', label: 'LOW' },
+              { value: 'medium', label: 'MEDIUM' },
+              { value: 'high', label: 'HIGH' },
+            ]}
+            hint="Gently guides your crosshair toward a nearby target while you aim with touch, with a light slowdown on target. It never snaps or aims for you, and only runs during touch play."
+          />
+          <Toggle
+            label="Auto-shoot"
+            description="Fires automatically while your crosshair is on a valid target and stops when it leaves. Works with every weapon and respects fire rate, ammo and reloads. Off by default."
+            checked={s.autoShoot}
+            onChange={(v) => setSettings({ autoShoot: v })}
+          />
+          <div className="settings-note">
+            <Icon name="info" size={13} /> During touch play you can switch Auto-shoot on or off at any time with the AUTO button beside the fire button.
+          </div>
+        </section>
+
+        <section className="panel-card settings-card settings-touch">
+          <div className="panel-card-head">
+            <h3>
+              <Icon name="touch" size={16} /> Touch controls
+            </h3>
+            <span>{activeScheme === 'touch' ? 'Active now' : 'Used with Touch scheme'}</span>
+          </div>
+          <Slider label="Touch sensitivity" value={s.touchSensitivity} min={0.3} max={2.5} step={0.05} onChange={(v) => setSettings({ touchSensitivity: v })} format={(v) => v.toFixed(2)} hint="Drag-to-look speed on the aim area." />
+          <Slider label="Joystick size" value={s.joystickSize} min={0.7} max={1.5} step={0.05} onChange={(v) => setSettings({ joystickSize: v })} format={(v) => `×${v.toFixed(2)}`} />
+          <Slider label="Button size" value={s.buttonSize} min={0.7} max={1.5} step={0.05} onChange={(v) => setSettings({ buttonSize: v })} format={(v) => `×${v.toFixed(2)}`} />
+          <Slider label="Button opacity" value={s.buttonOpacity} min={0.25} max={1} step={0.01} onChange={(v) => setSettings({ buttonOpacity: v })} format={pct} hint="Translucent controls keep the arena visible. Buttons become solid while pressed." />
+          <Segmented
+            label="Control layout"
+            value={s.touchLayout}
+            onChange={(v) => setSettings({ touchLayout: v })}
+            options={[
+              { value: 'right', label: 'RIGHT-HANDED' },
+              { value: 'left', label: 'LEFT-HANDED' },
+            ]}
+            hint="Right-handed puts the joystick on the left and buttons on the right. Left-handed mirrors both sides."
+          />
+          <Segmented
+            label="HUD layout"
+            value={s.hudLayout}
+            onChange={(v) => setSettings({ hudLayout: v })}
+            options={[
+              { value: 'standard', label: 'STANDARD' },
+              { value: 'compact', label: 'COMPACT' },
+            ]}
+            hint="Compact hides keyboard hints and weapon slots for a cleaner view. Touch play always uses the compact HUD."
+          />
         </section>
 
         <section className="panel-card settings-card">
@@ -126,6 +216,30 @@ export function SettingsScreen({
           <Slider label="Weapons & feedback" value={s.volWeapons} min={0} max={1} step={0.01} onChange={(v) => setSettings({ volWeapons: v })} format={pct} />
           <Slider label="UI sounds" value={s.volUi} min={0} max={1} step={0.01} onChange={(v) => setSettings({ volUi: v })} format={pct} />
           <Slider label="Ambient sound" value={s.volAmbient} min={0} max={1} step={0.01} onChange={(v) => setSettings({ volAmbient: v })} format={pct} />
+        </section>
+
+        <section className="panel-card settings-card settings-graphics">
+          <div className="panel-card-head">
+            <h3>
+              <Icon name="cpu" size={16} /> Graphics
+            </h3>
+            <span>Performance</span>
+          </div>
+          <Segmented
+            label="Graphics quality"
+            value={s.graphicsQuality}
+            onChange={(v) => setSettings({ graphicsQuality: v })}
+            options={[
+              { value: 'auto', label: 'AUTO' },
+              { value: 'low', label: 'LOW' },
+              { value: 'medium', label: 'MEDIUM' },
+              { value: 'high', label: 'HIGH' },
+            ]}
+            hint={`Auto picks ${quality.toUpperCase()} on this ${deviceLabel(device).toLowerCase()}. Low caps render resolution, cuts particles and turns off extra lights; medium sits in between; high is full quality.`}
+          />
+          <div className="settings-note">
+            <Icon name="info" size={13} /> Lower quality reduces heat and battery use on phones and tablets. No shadow maps are rendered at any quality level.
+          </div>
         </section>
 
         <section className="panel-card settings-card settings-data">

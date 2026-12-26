@@ -1,6 +1,12 @@
-export type ModeId = 'gridshot' | 'precision' | 'tracking' | 'reaction' | 'flick' | 'bots';
-export type WeaponId = 'phantom' | 'vandal' | 'sheriff' | 'spectre' | 'marshal';
+export type ModeId = 'volley' | 'precision' | 'tracking' | 'reaction' | 'flick' | 'arena';
+export type WeaponId = 'lumen' | 'tempo' | 'ember' | 'drift' | 'zenith';
 export type DifficultyId = 'beginner' | 'normal' | 'hard' | 'insane' | 'demon' | 'custom';
+export type ControlScheme = 'auto' | 'touch' | 'desktop';
+export type AimAssistLevel = 'off' | 'low' | 'medium' | 'high';
+export type TouchLayout = 'right' | 'left';
+export type HudLayout = 'standard' | 'compact';
+export type GraphicsQuality = 'auto' | 'low' | 'medium' | 'high';
+export type QualityLevel = 'low' | 'medium' | 'high';
 
 export interface CustomDifficulty {
   size: number;
@@ -46,6 +52,17 @@ export interface Settings {
   volWeapons: number;
   volUi: number;
   volAmbient: number;
+  // controls + mobile
+  controlScheme: ControlScheme;
+  aimAssist: AimAssistLevel;
+  autoShoot: boolean;
+  touchSensitivity: number;
+  joystickSize: number;
+  buttonSize: number;
+  buttonOpacity: number;
+  touchLayout: TouchLayout;
+  hudLayout: HudLayout;
+  graphicsQuality: GraphicsQuality;
 }
 
 export interface SkinDef {
@@ -60,7 +77,7 @@ export interface SkinDef {
 }
 
 export interface WeaponSoundDef {
-  kind: 'phantom' | 'vandal' | 'sheriff' | 'spectre' | 'marshal';
+  kind: 'lumen' | 'tempo' | 'ember' | 'drift' | 'zenith';
 }
 
 export interface WeaponDef {
@@ -115,6 +132,8 @@ export interface SessionConfig {
   skins: Record<WeaponId, string>;
   settings: Settings;
   duration: number;
+  /** True when the session runs on the touch control scheme (no pointer lock). */
+  touch: boolean;
 }
 
 export type EnginePhase = 'menu' | 'awaiting' | 'countdown' | 'playing' | 'paused' | 'ended';
@@ -149,6 +168,12 @@ export interface HudState {
   scoped: boolean;
   adaptive: number;
   fps: number;
+  /** Aim-down-sights blend is past halfway. */
+  ads: boolean;
+  /** Auto-shoot setting is on. */
+  autoShoot: boolean;
+  /** Auto-shoot fired on the last frame. */
+  autoShooting: boolean;
 }
 
 export interface SessionResult {
