@@ -1,5 +1,26 @@
 export type ModeId = 'volley' | 'precision' | 'tracking' | 'reaction' | 'flick' | 'arena';
-export type WeaponId = 'lumen' | 'tempo' | 'ember' | 'drift' | 'zenith';
+export type WeaponClass = 'ar' | 'smg' | 'marksman' | 'sniper' | 'cannon';
+export type WeaponId =
+  | 'lumen'
+  | 'torque'
+  | 'cascade'
+  | 'relay'
+  | 'drift'
+  | 'pulse'
+  | 'tether'
+  | 'glint'
+  | 'tempo'
+  | 'cadence'
+  | 'stanza'
+  | 'quill'
+  | 'zenith'
+  | 'meridian'
+  | 'parallax'
+  | 'solstice'
+  | 'ember'
+  | 'flint'
+  | 'sable'
+  | 'quartz';
 export type DifficultyId = 'beginner' | 'normal' | 'hard' | 'insane' | 'demon' | 'custom';
 export type ControlScheme = 'auto' | 'touch' | 'desktop';
 export type AimAssistLevel = 'off' | 'low' | 'medium' | 'high';
@@ -7,6 +28,35 @@ export type TouchLayout = 'right' | 'left';
 export type HudLayout = 'standard' | 'compact';
 export type GraphicsQuality = 'auto' | 'low' | 'medium' | 'high';
 export type QualityLevel = 'low' | 'medium' | 'high';
+
+/** Keyboard actions the player can rebind. */
+export type KeybindAction =
+  | 'forward'
+  | 'back'
+  | 'left'
+  | 'right'
+  | 'jump'
+  | 'crouch'
+  | 'slide'
+  | 'reload'
+  | 'nextWeapon'
+  | 'prevWeapon'
+  | 'slot1'
+  | 'slot2'
+  | 'slot3'
+  | 'slot4';
+export type Keybinds = Record<KeybindAction, string>;
+
+/** Touch buttons that can be moved in the layout editor. */
+export type TouchButtonId = 'fire' | 'ads' | 'auto' | 'jump' | 'reload' | 'swap' | 'crouch' | 'slide' | 'pause';
+export interface TouchPoint {
+  /** Fraction of viewport width (0..1) at the button center. */
+  x: number;
+  /** Fraction of viewport height (0..1) at the button center. */
+  y: number;
+}
+export type TouchButtonPositions = Partial<Record<TouchButtonId, TouchPoint>>;
+export type TouchButtonPreset = 'default' | 'compact' | 'claw' | 'custom';
 
 export interface CustomDifficulty {
   size: number;
@@ -57,12 +107,18 @@ export interface Settings {
   aimAssist: AimAssistLevel;
   autoShoot: boolean;
   touchSensitivity: number;
+  touchAdsSensitivity: number;
   joystickSize: number;
   buttonSize: number;
   buttonOpacity: number;
   touchLayout: TouchLayout;
+  touchButtonPreset: TouchButtonPreset;
+  touchButtonPos: TouchButtonPositions;
   hudLayout: HudLayout;
   graphicsQuality: GraphicsQuality;
+  vibration: boolean;
+  showFps: boolean;
+  keybinds: Keybinds;
 }
 
 export interface SkinDef {
@@ -76,12 +132,10 @@ export interface SkinDef {
   roughness: number;
 }
 
-export interface WeaponSoundDef {
-  kind: 'lumen' | 'tempo' | 'ember' | 'drift' | 'zenith';
-}
-
 export interface WeaponDef {
   id: WeaponId;
+  class: WeaponClass;
+  /** Slot inside the weapon class (1-4). */
   slot: number;
   name: string;
   role: string;
@@ -174,6 +228,14 @@ export interface HudState {
   autoShoot: boolean;
   /** Auto-shoot fired on the last frame. */
   autoShooting: boolean;
+  /** Player is crouched (held or toggled). */
+  crouching: boolean;
+  /** Player is sliding. */
+  sliding: boolean;
+  /** This session counts as assisted (touch aim assist or auto-shoot). */
+  assisted: boolean;
+  /** Graphics tier the engine is running right now. */
+  quality: QualityLevel;
 }
 
 export interface SessionResult {
@@ -204,6 +266,13 @@ export interface SessionResult {
   primaryWeapon: WeaponId;
   startWeapon: WeaponId;
   skinId: string;
+  /** Aim assist level used for this run. */
+  assistLevel: AimAssistLevel;
+  /** Auto-shoot was on for this run. */
+  autoShoot: boolean;
+  /** True when aim assist (on touch) or auto-shoot was active. */
+  assisted: boolean;
+  touch: boolean;
 }
 
 export interface ModeRecord {
@@ -234,12 +303,21 @@ export interface HistoryEntry {
   timePlayed: number;
   completed: boolean;
   date: number;
+  assist?: AimAssistLevel;
+  autoShoot?: boolean;
+  assisted?: boolean;
+}
+
+export interface ProfileFlags {
+  touchGuideSeen: boolean;
+  portraitOk: boolean;
 }
 
 export interface Profile {
   version: number;
   xp: number;
   settings: Settings;
+  flags: ProfileFlags;
   selected: {
     mode: ModeId;
     weapon: WeaponId;
@@ -262,6 +340,9 @@ export interface Profile {
   records: {
     modes: Partial<Record<ModeId, ModeRecord>>;
     weapons: Partial<Record<WeaponId, WeaponRecord>>;
+    /** Best runs that used aim assist or auto-shoot, kept apart from clean records. */
+    assistedModes: Partial<Record<ModeId, ModeRecord>>;
+    assistedWeapons: Partial<Record<WeaponId, WeaponRecord>>;
   };
   history: HistoryEntry[];
 }

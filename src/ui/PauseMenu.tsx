@@ -70,6 +70,13 @@ export function PauseMenu({
           </div>
         </div>
 
+        {hud && (
+          <div className="pause-perf">
+            {Math.round(hud.fps)} FPS · {hud.quality.toUpperCase()} quality
+            {hud.assisted ? ' · ASSISTED RUN' : ''}
+          </div>
+        )}
+
         <div className="pause-quick">
           <Slider
             label={touch ? 'Touch sensitivity' : 'Mouse sensitivity'}
@@ -119,7 +126,7 @@ export function PauseMenu({
         </div>
 
         <div className="pause-foot">
-          <Icon name="info" size={14} /> Ending early grants partial XP scaled by time played. Personal records need a completed session. Quitting discards progress.
+          <Icon name="info" size={14} /> Ending early grants partial XP scaled by time played. Best scores need a completed session. Quitting discards progress. Crouch and slide lower your profile and tighten spread.
         </div>
       </div>
     </div>

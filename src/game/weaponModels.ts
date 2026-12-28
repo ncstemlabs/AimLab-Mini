@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { SkinDef, WeaponId } from './types';
+import type { SkinDef, WeaponClass, WeaponId } from './types';
 import { WEAPONS, getSkin } from './config';
 import { makeFlashTexture, type FlashKind } from './textures';
 
@@ -385,11 +385,79 @@ function buildZenith(mats: ReturnType<typeof makeMats>): { group: THREE.Group; p
 /* Public factory                                                      */
 /* ------------------------------------------------------------------ */
 
+/** Class base gun builders: every weapon in a class starts from this shape. */
+type BuiltGun = { group: THREE.Group; parts: WeaponModel['parts']; muzzleZ: number };
+const CLASS_BUILDERS: Record<WeaponClass, (mats: ReturnType<typeof makeMats>) => BuiltGun> = {
+  ar: buildLumen,
+  smg: buildDrift,
+  marksman: buildTempo,
+  sniper: buildZenith,
+  cannon: buildEmber,
+};
+
+/** Add a visual kit per slot so the four weapons in a class look different. 0 = stock, 1 = long barrel, 2 = extended mag, 3 = suppressor/brake. */
+function applyVariantKit(built: BuiltGun, mats: ReturnType<typeof makeMats>, cls: WeaponClass, variant: number): void {
+  const { body, secondary, accent } = mats;
+  const g = built.group;
+  if (variant === 1) {
+    const r = cls === 'ar' ? 0.016 : cls === 'smg' ? 0.012 : cls === 'marksman' ? 0.014 : 0.02;
+    const len = cls === 'sniper' ? 0.25 : 0.18;
+    const z = built.muzzleZ;
+    g.add(mkCyl(r, len, secondary, 0, 0.055, z - len * 0.5 + 0.02, 'z', 12));
+    g.add(mkCyl(r * 1.7, 0.07, body, 0, 0.055, z - len + 0.015, 'z', 12));
+    g.add(mkCyl(r * 1.8, 0.012, accent, 0, 0.055, z - len - 0.02, 'z', 12));
+    if (cls === 'sniper') g.add(mkBox(0.05, 0.05, 0.1, secondary, 0, 0.055, z - len - 0.06));
+    built.muzzleZ = z - len - (cls === 'sniper' ? 0.11 : 0.03);
+    return;
+  }
+  if (variant === 2) {
+    const ext: Record<WeaponClass, { y: number; w: number; h: number; d: number } | null> = {
+      ar: { y: -0.2, w: 0.048, h: 0.17, d: 0.082 },
+      smg: { y: -0.26, w: 0.038, h: 0.19, d: 0.06 },
+      marksman: { y: -0.19, w: 0.046, h: 0.14, d: 0.076 },
+      sniper: { y: -0.15, w: 0.056, h: 0.12, d: 0.115 },
+      cannon: null,
+    };
+    const e = ext[cls];
+    if (built.parts.mag && e) {
+      built.parts.mag.add(mkBox(e.w, e.h, e.d, secondary, 0, e.y - e.h * 0.2, 0, cls === 'smg' ? 0.06 : 0));
+      built.parts.mag.add(mkBox(e.w + 0.004, 0.02, e.d + 0.004, accent, 0, e.y - e.h * 0.7, 0));
+    } else {
+      // Hand cannons: under-barrel weight with an accent strip.
+      g.add(mkBox(0.04, 0.04, 0.22, secondary, 0, 0.006, -0.26));
+      g.add(mkBox(0.046, 0.012, 0.16, accent, 0, -0.012, -0.26));
+    }
+    return;
+  }
+  if (variant === 3) {
+    const z = built.muzzleZ;
+    if (cls === 'sniper') {
+      // Long muzzle brake.
+      g.add(mkBox(0.062, 0.06, 0.24, secondary, 0, 0.055, z - 0.08));
+      g.add(mkBox(0.066, 0.014, 0.03, accent, 0, 0.055, z - 0.02));
+      g.add(mkBox(0.066, 0.014, 0.03, accent, 0, 0.055, z - 0.13));
+      g.add(mkCyl(0.022, 0.05, body, 0, 0.055, z - 0.23, 'z', 12));
+      built.muzzleZ = z - 0.26;
+    } else {
+      const r = cls === 'smg' ? 0.024 : cls === 'marksman' ? 0.026 : 0.03;
+      g.add(mkCyl(r, 0.24, secondary, 0, 0.055, z - 0.1, 'z', 14));
+      g.add(mkCyl(r * 1.06, 0.015, accent, 0, 0.055, z - 0.02, 'z', 14));
+      g.add(mkCyl(r * 1.06, 0.015, accent, 0, 0.055, z - 0.18, 'z', 14));
+      g.add(mkBox(0.034, 0.02, 0.12, secondary, 0, 0.125, cls === 'cannon' ? -0.06 : -0.1));
+      g.add(mkBox(0.022, 0.008, 0.09, accent, 0, 0.138, cls === 'cannon' ? -0.06 : -0.1));
+      built.muzzleZ = z - 0.23;
+    }
+  }
+}
+
 export function buildWeaponModel(id: WeaponId, skinId: string): WeaponModel {
+  const def = WEAPONS[id];
+  const cls = def.class;
+  const variant = def.slot - 1;
   const skin = getSkin(id, skinId);
   const mats = makeMats(skin);
-  const built =
-    id === 'lumen' ? buildLumen(mats) : id === 'tempo' ? buildTempo(mats) : id === 'ember' ? buildEmber(mats) : id === 'drift' ? buildDrift(mats) : buildZenith(mats);
+  const built = CLASS_BUILDERS[cls](mats);
+  applyVariantKit(built, mats, cls, variant);
 
   const group = new THREE.Group();
   group.add(built.group);
@@ -398,41 +466,32 @@ export function buildWeaponModel(id: WeaponId, skinId: string): WeaponModel {
   muzzle.position.set(0, 0.055, built.muzzleZ);
   group.add(muzzle);
 
-  let flash;
-  switch (id) {
-    case 'lumen':
-      flash = buildFlash(muzzle, new THREE.Vector3(0, 0, -0.02), 'star4', 0xbfe0ff, 0.36, 0.36, 60, 0.055);
-      break;
-    case 'tempo':
-      flash = buildFlash(muzzle, new THREE.Vector3(0, 0, -0.03), 'lance', 0xffd9a8, 0.56, 0.34, 90, 0.07);
-      break;
-    case 'ember':
-      flash = buildFlash(muzzle, new THREE.Vector3(0, 0, -0.03), 'cannon', 0xffb066, 0.58, 0.58, 120, 0.085);
-      break;
-    case 'drift':
-      flash = buildFlash(muzzle, new THREE.Vector3(0, 0, -0.02), 'burst3', 0xa8e4ff, 0.26, 0.26, 55, 0.045);
-      break;
-    default:
-      flash = buildFlash(muzzle, new THREE.Vector3(0, 0, -0.04), 'lance', 0xfff1d6, 0.95, 0.52, 180, 0.11, true);
-      break;
-  }
-
-  // per-weapon viewmodel poses
-  const poses: Record<WeaponId, { hip: [number, number, number, number, number, number]; ads: [number, number, number]; }> = {
-    lumen: { hip: [0.245, -0.258, -0.62, 0.02, 0.085, 0.0], ads: [0, -0.168, -0.66] },
-    tempo: { hip: [0.25, -0.27, -0.68, 0.02, 0.075, 0.0], ads: [0, -0.158, -0.74] },
-    ember: { hip: [0.225, -0.238, -0.54, 0.03, 0.06, 0.0], ads: [0, -0.122, -0.56] },
-    drift: { hip: [0.24, -0.255, -0.56, 0.02, 0.085, 0.0], ads: [0, -0.182, -0.6] },
-    zenith: { hip: [0.265, -0.28, -0.64, 0.02, 0.065, 0.0], ads: [0, -0.188, -0.68] },
+  const flashDefs: Record<WeaponClass, { posZ: number; kind: FlashKind; color: number; w: number; h: number; light: number; time: number; double?: boolean }> = {
+    ar: { posZ: -0.02, kind: 'star4', color: 0xbfe0ff, w: 0.36, h: 0.36, light: 60, time: 0.055 },
+    smg: { posZ: -0.02, kind: 'burst3', color: 0xa8e4ff, w: 0.26, h: 0.26, light: 55, time: 0.045 },
+    marksman: { posZ: -0.03, kind: 'lance', color: 0xffd9a8, w: 0.56, h: 0.34, light: 90, time: 0.07 },
+    sniper: { posZ: -0.04, kind: 'lance', color: 0xfff1d6, w: 0.95, h: 0.52, light: 180, time: 0.11, double: true },
+    cannon: { posZ: -0.03, kind: 'cannon', color: 0xffb066, w: 0.58, h: 0.58, light: 120, time: 0.085 },
   };
-  const p = poses[id];
+  const fd = flashDefs[cls];
+  const flash = buildFlash(muzzle, new THREE.Vector3(0, 0, fd.posZ), fd.kind, fd.color, fd.w, fd.h, fd.light, fd.time, fd.double === true);
 
-  const reloadProfiles: Record<WeaponId, { tiltZ: number; tiltX: number; dip: number }> = {
-    lumen: { tiltZ: 0.42, tiltX: 0.16, dip: 0.055 },
-    tempo: { tiltZ: 0.36, tiltX: 0.14, dip: 0.05 },
-    ember: { tiltZ: 0.62, tiltX: 0.22, dip: 0.04 },
-    drift: { tiltZ: 0.34, tiltX: 0.14, dip: 0.05 },
-    zenith: { tiltZ: 0.5, tiltX: 0.18, dip: 0.06 },
+  // per-class viewmodel poses
+  const poses: Record<WeaponClass, { hip: [number, number, number, number, number, number]; ads: [number, number, number] }> = {
+    ar: { hip: [0.245, -0.258, -0.62, 0.02, 0.085, 0.0], ads: [0, -0.168, -0.66] },
+    smg: { hip: [0.24, -0.255, -0.56, 0.02, 0.085, 0.0], ads: [0, -0.182, -0.6] },
+    marksman: { hip: [0.25, -0.27, -0.68, 0.02, 0.075, 0.0], ads: [0, -0.158, -0.74] },
+    sniper: { hip: [0.265, -0.28, -0.64, 0.02, 0.065, 0.0], ads: [0, -0.188, -0.68] },
+    cannon: { hip: [0.225, -0.238, -0.54, 0.03, 0.06, 0.0], ads: [0, -0.122, -0.56] },
+  };
+  const p = poses[cls];
+
+  const reloadProfiles: Record<WeaponClass, { tiltZ: number; tiltX: number; dip: number }> = {
+    ar: { tiltZ: 0.42, tiltX: 0.16, dip: 0.055 },
+    smg: { tiltZ: 0.34, tiltX: 0.14, dip: 0.05 },
+    marksman: { tiltZ: 0.36, tiltX: 0.14, dip: 0.05 },
+    sniper: { tiltZ: 0.5, tiltX: 0.18, dip: 0.06 },
+    cannon: { tiltZ: 0.62, tiltX: 0.22, dip: 0.04 },
   };
 
   return {
@@ -451,9 +510,9 @@ export function buildWeaponModel(id: WeaponId, skinId: string): WeaponModel {
     hipRot: new THREE.Euler(p.hip[3], p.hip[4], p.hip[5]),
     adsPos: new THREE.Vector3(p.ads[0], p.ads[1], p.ads[2]),
     adsRot: new THREE.Euler(0, 0, 0),
-    reloadTiltZ: reloadProfiles[id].tiltZ,
-    reloadTiltX: reloadProfiles[id].tiltX,
-    reloadDip: reloadProfiles[id].dip,
+    reloadTiltZ: reloadProfiles[cls].tiltZ,
+    reloadTiltX: reloadProfiles[cls].tiltX,
+    reloadDip: reloadProfiles[cls].dip,
     magRestY: built.parts.mag ? built.parts.mag.position.y : 0,
     boltRestZ: built.parts.bolt ? built.parts.bolt.position.z : 0,
   };

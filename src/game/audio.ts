@@ -5,7 +5,10 @@
  * Channels: master → { weapons, ui, ambient }
  */
 
-export type GunKind = 'lumen' | 'tempo' | 'ember' | 'drift' | 'zenith';
+import type { WeaponClass } from './types';
+
+/** Gun sounds are shared per weapon class. */
+export type GunKind = WeaponClass;
 
 interface SoundHandle {
   stop: () => void;
@@ -240,14 +243,14 @@ class AudioEngine {
     const p = 0.96 + Math.random() * 0.08;
 
     switch (kind) {
-      case 'lumen': {
+      case 'ar': {
         this.noiseBurst(t, 0.1, 0.5, { type: 'bandpass', freq: 1500 * p, freqEnd: 900, q: 0.9 });
         this.noiseBurst(t, 0.17, 0.22, { type: 'lowpass', freq: 760 * p, freqEnd: 380 });
         this.tone(t, 'sine', 172 * p, 60, 0.1, 0.5);
         this.tone(t, 'square', 2100 * p, 800, 0.02, 0.055);
         break;
       }
-      case 'tempo': {
+      case 'marksman': {
         this.noiseBurst(t, 0.055, 0.55, { type: 'highpass', freq: 1900 * p });
         this.noiseBurst(t, 0.17, 0.52, { type: 'bandpass', freq: 920 * p, freqEnd: 620, q: 0.6 });
         this.noiseBurst(t + 0.025, 0.3, 0.28, { type: 'lowpass', freq: 520 * p, freqEnd: 260 });
@@ -255,7 +258,7 @@ class AudioEngine {
         this.mechanical(t + 0.045, 2700, 0.05, 0.03);
         break;
       }
-      case 'ember': {
+      case 'cannon': {
         this.noiseBurst(t, 0.24, 0.78, { type: 'lowpass', freq: 1600 * p, freqEnd: 600 });
         this.noiseBurst(t, 0.32, 0.46, { type: 'bandpass', freq: 580 * p, freqEnd: 380, q: 0.5 });
         this.noiseBurst(t + 0.04, 0.36, 0.2, { type: 'lowpass', freq: 320 });
@@ -263,14 +266,14 @@ class AudioEngine {
         this.tone(t, 'sawtooth', 190 * p, 58, 0.11, 0.2);
         break;
       }
-      case 'drift': {
+      case 'smg': {
         this.noiseBurst(t, 0.055, 0.36, { type: 'bandpass', freq: 2400 * p, freqEnd: 1700, q: 0.8 });
         this.noiseBurst(t, 0.04, 0.18, { type: 'highpass', freq: 3300 });
         this.tone(t, 'sine', 212 * p, 86, 0.06, 0.34);
         this.tone(t, 'square', 1500, 700, 0.014, 0.035);
         break;
       }
-      case 'zenith': {
+      case 'sniper': {
         this.noiseBurst(t, 0.06, 0.85, { type: 'highpass', freq: 2600 * p });
         this.noiseBurst(t, 0.24, 0.72, { type: 'bandpass', freq: 1050 * p, freqEnd: 620, q: 0.45 });
         this.noiseBurst(t + 0.02, 0.68, 0.42, { type: 'lowpass', freq: 440 * p, freqEnd: 220 });
@@ -298,7 +301,7 @@ class AudioEngine {
 
     const events: { t: number; freq: number; gain: number; dur?: number; kind?: 'click' | 'mag' }[] = [];
     switch (kind) {
-      case 'lumen':
+      case 'ar':
         events.push(
           { t: 0.24, freq: 1900, gain: 0.25, kind: 'click' },
           { t: 0.42, freq: 620, gain: 0.3, kind: 'mag' },
@@ -308,7 +311,7 @@ class AudioEngine {
           { t: 1.76, freq: 2100, gain: 0.32, kind: 'click' },
         );
         break;
-      case 'tempo':
+      case 'marksman':
         events.push(
           { t: 0.32, freq: 1900, gain: 0.25, kind: 'click' },
           { t: 0.48, freq: 600, gain: 0.3, kind: 'mag' },
@@ -318,7 +321,7 @@ class AudioEngine {
           { t: 2.16, freq: 2000, gain: 0.32, kind: 'click' },
         );
         break;
-      case 'ember':
+      case 'cannon':
         events.push(
           { t: 0.22, freq: 2800, gain: 0.2, kind: 'click' },
           { t: 0.5, freq: 3200, gain: 0.26, kind: 'click' },
@@ -329,7 +332,7 @@ class AudioEngine {
           { t: 2.02, freq: 1700, gain: 0.34, kind: 'mag' },
         );
         break;
-      case 'drift':
+      case 'smg':
         events.push(
           { t: 0.18, freq: 1800, gain: 0.24, kind: 'click' },
           { t: 0.32, freq: 640, gain: 0.28, kind: 'mag' },
@@ -339,7 +342,7 @@ class AudioEngine {
           { t: 1.3, freq: 2100, gain: 0.3, kind: 'click' },
         );
         break;
-      case 'zenith':
+      case 'sniper':
         events.push(
           { t: 0.46, freq: 1900, gain: 0.24, kind: 'click' },
           { t: 0.66, freq: 560, gain: 0.3, kind: 'mag' },

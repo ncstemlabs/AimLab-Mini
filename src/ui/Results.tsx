@@ -46,13 +46,23 @@ export function Results({
   const gColor = gradeColor(result.breakdown.grade);
   const overall = mounted ? result.breakdown.overall : 0;
 
+  const bestWord = result.assisted ? 'assisted best' : 'personal best';
   const pbText = result.isPB
     ? result.prevBest !== null
-      ? `Personal best beaten by +${fmtInt(result.pbDelta)}`
-      : 'First completed session — baseline set'
+      ? `${result.assisted ? 'Assisted best' : 'Personal best'} beaten by +${fmtInt(result.pbDelta)}`
+      : result.assisted
+        ? 'First completed assisted session — assisted baseline set'
+        : 'First completed session — baseline set'
     : result.prevBest !== null
-      ? `${fmtInt(Math.abs(result.pbDelta))} short of your personal best (${fmtInt(result.prevBest)})`
-      : 'Complete a full session to set a personal best';
+      ? `${fmtInt(Math.abs(result.pbDelta))} short of your ${bestWord} (${fmtInt(result.prevBest)})`
+      : result.assisted
+        ? 'Complete a full session to set an assisted best'
+        : 'Complete a full session to set a personal best';
+  // A run is assisted when touch play used aim assist or auto-shoot. Assisted bests are tracked apart from clean bests.
+  const assistParts: string[] = [];
+  if (result.autoShoot) assistParts.push('auto-shoot');
+  if (result.assistLevel !== 'off') assistParts.push(`${result.assistLevel} aim assist`);
+  const assistText = assistParts.join(' + ');
 
   const xpFrom = result.xpAnimFrom * 100;
   const xpTo = result.xpAnimTo * 100;
@@ -64,12 +74,13 @@ export function Results({
           <div className="results-head-left">
             <div className="eyebrow">
               SESSION RESULT · {mode.name.toUpperCase()} · {result.difficultyName.toUpperCase()} · {weapon.name.toUpperCase()}
+              {result.assisted ? ' · ASSISTED' : ''}
               {!result.completed ? ' · ENDED EARLY' : ''}
             </div>
             <h1>
               {result.isPB ? (
                 <>
-                  <Icon name="trophy" size={26} /> NEW PERSONAL BEST
+                  <Icon name="trophy" size={26} /> {result.assisted ? 'NEW ASSISTED BEST' : 'NEW PERSONAL BEST'}
                 </>
               ) : result.completed ? (
                 'SESSION COMPLETE'
@@ -78,15 +89,24 @@ export function Results({
               )}
             </h1>
           </div>
-          <div className={`pb-badge ${result.isPB ? 'is-pb' : ''}`}>
-            <span className="pb-badge-label">{result.isPB ? 'PERSONAL BEST' : 'PERSONAL BEST'}</span>
+          <div className={`pb-badge ${result.isPB ? 'is-pb' : ''} ${result.assisted ? 'is-assisted' : ''}`}>
+            <span className="pb-badge-label">{result.assisted ? 'ASSISTED BEST' : 'PERSONAL BEST'}</span>
             <span className="pb-badge-value">{result.isPB ? (result.prevBest !== null ? `+${fmtInt(result.pbDelta)}` : 'SET') : result.prevBest !== null ? fmtInt(result.prevBest) : '—'}</span>
           </div>
         </header>
 
+        {result.assisted && (
+          <div className="results-assisted">
+            <span className="assisted-tag">ASSISTED</span>
+            <span>
+              This run used {assistText || 'touch assists'}. Its best scores are saved as assisted records, separate from clean records.
+            </span>
+          </div>
+        )}
+
         {!result.completed && (
           <div className="results-warning">
-            <Icon name="info" size={15} /> Session ended before the timer. XP was scaled to {fmtTime(result.timePlayed)} played. Personal records were not updated.
+            <Icon name="info" size={15} /> Session ended before the timer. XP was scaled to {fmtTime(result.timePlayed)} played. Best scores were not updated.
           </div>
         )}
 
@@ -99,6 +119,7 @@ export function Results({
             </span>
             <span className="hero-sub">
               Score multiplier ×{result.scoreMult.toFixed(2)} · {result.completed ? 'Full session' : 'Partial session'} · {fmtTime(result.timePlayed)}
+              {result.assisted ? ` · Assisted: ${assistText}` : ''}
             </span>
           </div>
 

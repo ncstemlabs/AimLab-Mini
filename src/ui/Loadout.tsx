@@ -2,22 +2,27 @@ import { useState } from 'react';
 import {
   MODES,
   WEAPONS,
-  WEAPON_ORDER,
+  WEAPON_CLASSES,
+  WEAPON_CLASS_ORDER,
   getSkin,
   hexToCss,
   isFixedLoadout,
   isSkinUnlocked,
   levelInfo,
   weaponForMode,
+  weaponsInClass,
 } from '../game/config';
-import type { Profile, WeaponId } from '../game/types';
+import type { Profile, WeaponClass, WeaponId } from '../game/types';
 import { Icon, ModeIcon } from './icons';
 import { Bar, sfx } from './shared';
 
 function WeaponSilhouette({ id, body, secondary, accent }: { id: WeaponId; body: string; secondary: string; accent: string }) {
   const style = { ['--w-body' as string]: body, ['--w-sec' as string]: secondary, ['--w-acc' as string]: accent };
   const common = { className: 'ws-svg', viewBox: '0 0 460 160', style, 'aria-hidden': true as const };
-  if (id === 'lumen') {
+  // One silhouette shape per class; color and kit details come from the equipped skin.
+  const cls = WEAPONS[id].class;
+  const look: WeaponId = cls === 'ar' ? 'lumen' : cls === 'smg' ? 'drift' : cls === 'marksman' ? 'tempo' : cls === 'cannon' ? 'ember' : 'zenith';
+  if (look === 'lumen') {
     return (
       <svg {...common}>
         <rect className="ws-sec" x="24" y="68" width="70" height="9" rx="2" />
@@ -40,7 +45,7 @@ function WeaponSilhouette({ id, body, secondary, accent }: { id: WeaponId; body:
       </svg>
     );
   }
-  if (id === 'tempo') {
+  if (look === 'tempo') {
     return (
       <svg {...common}>
         <rect className="ws-sec" x="12" y="70" width="160" height="8" rx="2" />
@@ -66,7 +71,7 @@ function WeaponSilhouette({ id, body, secondary, accent }: { id: WeaponId; body:
       </svg>
     );
   }
-  if (id === 'ember') {
+  if (look === 'ember') {
     return (
       <svg {...common}>
         <rect className="ws-sec" x="44" y="64" width="216" height="14" rx="3" />
@@ -86,7 +91,7 @@ function WeaponSilhouette({ id, body, secondary, accent }: { id: WeaponId; body:
       </svg>
     );
   }
-  if (id === 'drift') {
+  if (look === 'drift') {
     return (
       <svg {...common}>
         <rect className="ws-sec" x="34" y="70" width="88" height="9" rx="2" />
@@ -163,7 +168,7 @@ export function Loadout({ profile, updateProfile }: { profile: Profile; updatePr
         <div>
           <div className="eyebrow">WEAPON LOADOUT</div>
           <h1 className="screen-title">Choose your hardware</h1>
-          <p className="screen-sub">Five weapons with real differences in rate of fire, recoil, spread and damage. Switch mid-session with 1–5 or the mouse wheel. Tracking mode always deploys you with the Drift and unlimited ammo.</p>
+          <p className="screen-sub">Twenty weapons across five classes — four in each. Every gun has its own rate of fire, recoil, spread and damage. In a session you can switch between the four guns of your class with 1–4, Q/E or the mouse wheel. Tracking mode always deploys you with the Drift and unlimited ammo.</p>
         </div>
         <div className="mode-summary-chip">
           <span>{trackingMode ? 'TRACKING LOADOUT' : 'STARTING WEAPON'}</span>
@@ -171,9 +176,38 @@ export function Loadout({ profile, updateProfile }: { profile: Profile; updatePr
         </div>
       </header>
 
+      <div className="class-tabs" role="tablist" aria-label="Weapon classes">
+        {WEAPON_CLASS_ORDER.map((cls) => {
+          const active = cls === w.class;
+          return (
+            <button
+              key={cls}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              className={`class-tab ${active ? 'active' : ''}`}
+              onMouseEnter={() => sfx.hover()}
+              onClick={() => {
+                if (active) return;
+                sfx.click();
+                setViewWeapon(weaponsInClass(cls)[0]);
+              }}
+            >
+              <strong>{WEAPON_CLASSES[cls].name}</strong>
+              <span>{weaponsInClass(cls).length} guns · {WEAPON_CLASSES[cls].short}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="class-strip">
+        <strong>{WEAPON_CLASSES[w.class].name}</strong>
+        <span>{WEAPON_CLASSES[w.class].blurb}</span>
+      </div>
+
       <div className="loadout-layout">
-        <div className="weapon-list" role="listbox" aria-label="Weapons">
-          {WEAPON_ORDER.map((id) => {
+        <div className="weapon-list" role="listbox" aria-label={`${WEAPON_CLASSES[w.class].name} in this class`}>
+          {weaponsInClass(w.class).map((id) => {
             const wd = WEAPONS[id];
             const sel = id === viewWeapon;
             return (
@@ -209,7 +243,8 @@ export function Loadout({ profile, updateProfile }: { profile: Profile; updatePr
             <div className="weapon-hero-title">
               <div>
                 <div className="eyebrow">
-                  SLOT {w.slot} · {w.role.toUpperCase()}
+                  {WEAPON_CLASSES[w.class].short} · SLOT {w.slot}
+                  {w.role.toUpperCase() !== WEAPON_CLASSES[w.class].short ? ` · ${w.role.toUpperCase()}` : ''}
                 </div>
                 <h2>{w.name}</h2>
               </div>
@@ -333,8 +368,8 @@ export function Loadout({ profile, updateProfile }: { profile: Profile; updatePr
             </button>
             <span className="weapon-actions-note">
               {trackingMode
-                ? 'Tracking mode fixes your loadout to the Drift with unlimited ammo. Pick another mode to use your starting weapon with 1–5 switching.'
-                : 'All five weapons stay available in-session. Press 1–5 or scroll to switch instantly.'}
+                ? 'Tracking mode fixes your loadout to the Drift with unlimited ammo. Pick another mode to deploy with the four guns of your chosen class.'
+                : `Your starting weapon sets the class. All four ${WEAPON_CLASSES[w.class].name.toLowerCase()} stay available in-session — press 1–4, Q/E or scroll to switch.`}
             </span>
           </div>
         </div>

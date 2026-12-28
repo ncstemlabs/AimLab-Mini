@@ -3,8 +3,10 @@ import {
   DIFFICULTIES,
   MODES,
   MODE_ORDER,
+  TOTAL_SKINS,
   UNLOCK_SCHEDULE,
   WEAPONS,
+  WEAPON_CLASSES,
   WEAPON_ORDER,
   isSkinUnlocked,
   levelInfo,
@@ -37,7 +39,10 @@ export function StatsScreen({ profile }: { profile: Profile }) {
   const st = profile.stats;
   const overallAcc = st.totalShots > 0 ? st.totalHits / st.totalShots : 0;
   const headPct = st.totalHits > 0 ? st.totalHeadshots / st.totalHits : 0;
-  const skinsUnlocked = 5 + UNLOCK_SCHEDULE.filter((u) => isSkinUnlocked(u.level, li.level)).length;
+  const skinsUnlocked = WEAPON_ORDER.reduce(
+    (n, id) => n + WEAPONS[id].skins.filter((s) => isSkinUnlocked(s.unlockLevel, li.level)).length,
+    0,
+  );
   const xpPct = Math.min(100, (li.into / li.need) * 100);
   const history = profile.history.slice(-12);
   const maxHist = Math.max(1, ...history.map((h) => h.score));
@@ -124,7 +129,7 @@ export function StatsScreen({ profile }: { profile: Profile }) {
             <Tile label="BEST REACTION" value={fmtMs(st.bestReactionMs)} sub="Fastest target hit" icon="reaction" />
             <Tile label="BEST COMBO" value={fmtInt(st.bestCombo)} sub="Longest chain" icon="flame" />
             <Tile label="SESSIONS PLAYED" value={fmtInt(st.sessions)} sub={`${st.completedSessions} completed`} icon="clock" />
-            <Tile label="SKINS UNLOCKED" value={`${skinsUnlocked} / 20`} sub={`Level ${li.level} · ${rankForLevel(li.level)}`} icon="star" />
+            <Tile label="SKINS UNLOCKED" value={`${skinsUnlocked} / ${TOTAL_SKINS}`} sub={`Level ${li.level} · ${rankForLevel(li.level)}`} icon="star" />
             <Tile label="NEXT UNLOCK" value={nextUnlock ? `LV ${nextUnlock.level}` : 'MAX'} sub={nextUnlock ? `${nextUnlock.weaponName} · ${nextUnlock.skinName}` : 'Every skin unlocked'} icon="lock" />
           </div>
 
@@ -184,9 +189,13 @@ export function StatsScreen({ profile }: { profile: Profile }) {
                         <ModeIcon mode={h.mode} size={16} />
                       </span>
                       <span className="session-main">
-                        <strong>{MODES[h.mode].name}</strong>
+                        <strong>
+                          {MODES[h.mode].name}
+                          {h.assisted && <span className="assisted-tag mini">ASSISTED</span>}
+                        </strong>
                         <em>
                           {diffName(h.difficulty)} · {WEAPONS[h.weapon].name}
+                          {h.assisted ? ` · ${h.autoShoot ? 'auto-shoot' : ''}${h.autoShoot && h.assist && h.assist !== 'off' ? ' + ' : ''}${h.assist && h.assist !== 'off' ? `${h.assist} aim assist` : ''}${!h.autoShoot && (!h.assist || h.assist === 'off') ? 'assisted' : ''}` : ''}
                           {!h.completed ? ' · ended early' : ''}
                         </em>
                       </span>
@@ -209,14 +218,22 @@ export function StatsScreen({ profile }: { profile: Profile }) {
 
       {tab === 'records' && (
         <div className="stats-body">
+          <div className="records-note">
+            <Icon name="info" size={14} />
+            <span>
+              <strong>Clean records</strong> need touch aim assist off and auto-shoot off. An <span className="assisted-tag mini">ASSISTED</span> run (aim assist or auto-shoot on during touch play) never
+              replaces a clean record — it keeps its own assisted best, listed at the bottom of each card.
+            </span>
+          </div>
           <div className="records-section">
             <div className="records-head">
               <h3>Mode records</h3>
-              <span>Best completed session per mode</span>
+              <span>Best completed clean session per mode</span>
             </div>
             <div className="record-grid modes">
               {MODE_ORDER.map((id) => {
                 const rec = profile.records.modes[id];
+                const aided = profile.records.assistedModes[id];
                 const m = MODES[id];
                 return (
                   <div key={id} className={`record-card ${rec ? '' : 'empty'}`} style={{ ['--mode-accent' as string]: m.accent }}>
@@ -241,7 +258,16 @@ export function StatsScreen({ profile }: { profile: Profile }) {
                       </>
                     ) : (
                       <div className="record-empty">
-                        <Icon name="target" size={16} /> No record yet
+                        <Icon name="target" size={16} /> No clean record yet
+                      </div>
+                    )}
+                    {aided && (
+                      <div className="record-assisted">
+                        <span className="assisted-tag mini">ASSISTED</span>
+                        <b>{fmtInt(aided.score)}</b>
+                        <span>
+                          {(aided.accuracy * 100).toFixed(0)}% · {fmtInt(aided.kills)} kills
+                        </span>
                       </div>
                     )}
                   </div>
@@ -253,16 +279,19 @@ export function StatsScreen({ profile }: { profile: Profile }) {
           <div className="records-section">
             <div className="records-head">
               <h3>Weapon records</h3>
-              <span>Best attributed score per weapon</span>
+              <span>Best attributed clean score per weapon · {WEAPON_ORDER.length} weapons</span>
             </div>
             <div className="record-grid weapons">
               {WEAPON_ORDER.map((id) => {
                 const rec = profile.records.weapons[id];
+                const aided = profile.records.assistedWeapons[id];
                 const w = WEAPONS[id];
                 return (
-                  <div key={id} className={`record-card weapon ${rec ? '' : 'empty'}`}>
+                  <div key={id} className={`record-card weapon ${rec ? '' : 'empty'}`} title={WEAPON_CLASSES[w.class].name}>
                     <div className="record-head">
-                      <span className="record-slot">{w.slot}</span>
+                      <span className="record-slot">
+                        {WEAPON_CLASSES[w.class].short} {w.slot}
+                      </span>
                       <span className="record-name">{w.name}</span>
                       <span className="record-role">{w.role}</span>
                     </div>
@@ -277,7 +306,14 @@ export function StatsScreen({ profile }: { profile: Profile }) {
                       </>
                     ) : (
                       <div className="record-empty">
-                        <Icon name="target" size={16} /> No record yet
+                        <Icon name="target" size={16} /> No clean record yet
+                      </div>
+                    )}
+                    {aided && (
+                      <div className="record-assisted">
+                        <span className="assisted-tag mini">ASSISTED</span>
+                        <b>{fmtInt(aided.score)}</b>
+                        <span>{fmtInt(aided.kills)} kills</span>
                       </div>
                     )}
                   </div>

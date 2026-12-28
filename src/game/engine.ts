@@ -6,20 +6,25 @@ import {
   easeInOutQuad,
   easeOutCubic,
   getSkin,
+  classWeapons,
   lerp,
   modeHasInfiniteAmmo,
   rand,
+  sessionWeapons,
   weaponForMode,
 } from './config';
+import { DEFAULT_KEYBINDS } from './keybinds';
 import type {
   CrosshairSettings,
   EnginePhase,
   HudState,
+  KeybindAction,
   ModeId,
   QualityLevel,
   SessionConfig,
   SessionResult,
   Settings,
+  WeaponClass,
   WeaponId,
 } from './types';
 import { detectDeviceKind, resolveQuality } from './device';
@@ -39,6 +44,16 @@ import { audio, type GunKind } from './audio';
 import { HudFX } from './hudfx';
 
 const EYE = 1.7;
+/** Crouch / slide camera heights and slide tuning. */
+const CROUCH_EYE = 1.06;
+const SLIDE_EYE = 0.9;
+const SLIDE_TIME = 0.62;
+const SLIDE_SPEED_START = 10.2;
+const SLIDE_SPEED_END = 4.2;
+const SLIDE_COOLDOWN = 1.1;
+/** Portrait touch screens widen the vertical FOV until the sideways view is at least this wide (capped below). */
+const MIN_TOUCH_HFOV = 76;
+const MAX_TOUCH_VFOV = 118;
 const SPAWN_POINT = new THREE.Vector3(0, 0, 7.5);
 const SPAWN_EYE = new THREE.Vector3(0, EYE, 7.5);
 const BOUNDS = { xMin: -18, xMax: 18, zMin: -5.2, zMax: 11.5 };
@@ -74,13 +89,21 @@ const BOT_TUNING = {
   shotGapStrafer: [3.2, 5.2] as const,
 };
 
-const TRACERS: Record<WeaponId, { color: number; radius: number; life: number }> = {
-  lumen: { color: 0x9fd0ff, radius: 0.009, life: 0.055 },
-  tempo: { color: 0xffd9a8, radius: 0.011, life: 0.07 },
-  ember: { color: 0xffb066, radius: 0.014, life: 0.08 },
-  drift: { color: 0xa8e4ff, radius: 0.007, life: 0.045 },
-  zenith: { color: 0xfff1d6, radius: 0.019, life: 0.11 },
+const TRACERS: Record<WeaponClass, { color: number; radius: number; life: number }> = {
+  ar: { color: 0x9fd0ff, radius: 0.009, life: 0.055 },
+  smg: { color: 0xa8e4ff, radius: 0.007, life: 0.045 },
+  marksman: { color: 0xffd9a8, radius: 0.011, life: 0.07 },
+  sniper: { color: 0xfff1d6, radius: 0.019, life: 0.11 },
+  cannon: { color: 0xffb066, radius: 0.014, life: 0.08 },
 };
+
+function initialAmmo(): Record<WeaponId, number> {
+  const out = {} as Record<WeaponId, number>;
+  (Object.keys(WEAPONS) as WeaponId[]).forEach((id) => {
+    out[id] = WEAPONS[id].magSize;
+  });
+  return out;
+}
 
 export interface EngineCallbacks {
   onPhase(phase: EnginePhase): void;
@@ -230,6 +253,15 @@ export class GameEngine {
   private models: Record<WeaponId, WeaponModel>;
   private fillLight!: THREE.PointLight;
   private quality: QualityLevel = 'high';
+  /** Auto quality governor: extra steps down from the device base tier. */
+  private autoStep = 0;
+  private autoBase: QualityLevel | null = null;
+  private qualityScale = 1;
+  private perfAvgMs = 16.7;
+  private perfSlowT = 0;
+  private perfFastT = 0;
+  private lastMenuRender = 0;
+  private backdropPaused = false;
 
   private callbacks: EngineCallbacks | null = null;
 
@@ -265,11 +297,18 @@ export class GameEngine {
     strafeInput: 0,
   };
   private jumpQueued = false;
+  private crouchHeld = false;
+  private crouchToggled = false;
+  private eyeH = EYE;
+  private slideT = 0;
+  private slideCooldownUntil = 0;
+  private slideQueuedAt = -10;
+  private slideDir = new THREE.Vector3(0, 0, -1);
   private combat = { hp: BOT_TUNING.playerHp, maxHp: BOT_TUNING.playerHp, downUntil: 0, invulnUntil: 0 };
 
   // weapon state
   private currentWeapon: WeaponId = 'lumen';
-  private ammo: Record<WeaponId, number> = { lumen: 30, tempo: 10, ember: 6, drift: 32, zenith: 5 };
+  private ammo: Record<WeaponId, number> = initialAmmo();
   private reloading = { active: false, weapon: 'lumen' as WeaponId, start: 0, duration: 0 };
   private nextFireAt = 0;
   private autoReloadAt = 0;
@@ -301,6 +340,12 @@ export class GameEngine {
   private touchLookActive = false;
   private lastTouchLookAt = -10;
   private autoShooting = false;
+  /** Radians of look drag collected since the last frame, and its smoothed rate. */
+  private dragAccum = 0;
+  private dragRate = 0;
+  /** Latched when auto-shoot or touch aim assist is active in this session, so a late toggle-off cannot hide it. */
+  private usedAuto = false;
+  private usedAim = false;
 
   // world entities
   private targets: SphereTarget[] = [];
@@ -393,16 +438,73 @@ export class GameEngine {
     this.applyQuality();
   }
 
+  /** Pause the menu backdrop render while the player is reading dense screens such as Settings. */
+  setBackdropPaused(paused: boolean): void {
+    this.backdropPaused = paused;
+  }
+
+  private static tierIndex(q: QualityLevel): number {
+    return q === 'low' ? 0 : q === 'medium' ? 1 : 2;
+  }
+
   /** Apply the resolved graphics tier: render resolution cap, particle budget, extra lights. */
   private applyQuality(): void {
-    const q = resolveQuality(this.settings.graphicsQuality, detectDeviceKind());
-    this.quality = q;
+    const base = resolveQuality(this.settings.graphicsQuality, detectDeviceKind());
+    const auto = this.settings.graphicsQuality === 'auto';
+    if (!auto || this.autoBase !== base) {
+      this.autoStep = 0;
+      this.autoBase = base;
+    }
+    const baseIdx = GameEngine.tierIndex(base);
+    const tierIdx = auto ? Math.max(0, Math.min(2, baseIdx - this.autoStep)) : baseIdx;
+    const extra = auto ? Math.max(0, this.autoStep - baseIdx) : 0;
+    this.qualityScale = Math.max(0.62, 1 - 0.16 * extra);
+    const tier = (['low', 'medium', 'high'] as QualityLevel[])[tierIdx];
+    this.quality = tier;
     const dpr = window.devicePixelRatio || 1;
-    const cap = q === 'low' ? 1 : q === 'medium' ? 1.35 : 1.75;
-    this.renderer.setPixelRatio(Math.min(dpr, cap));
+    const baseCap = tier === 'low' ? 1 : tier === 'medium' ? 1.35 : 1.75;
+    this.renderer.setPixelRatio(Math.max(0.6, Math.min(dpr, baseCap * this.qualityScale)));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
-    this.fx.setQuality(q);
-    this.fillLight.visible = q !== 'low';
+    this.fx.setQuality(tier);
+    this.fillLight.visible = tier !== 'low';
+  }
+
+  /** Frame-time guard for Auto quality: step down when frames stay slow, step back up when there is headroom. */
+  private updatePerfGovernor(dt: number, frameMs: number): void {
+    this.perfAvgMs += (Math.min(120, frameMs) - this.perfAvgMs) * 0.05;
+    if (this.settings.graphicsQuality !== 'auto') return;
+    if (this.perfAvgMs > 23.5) {
+      this.perfSlowT += dt;
+      this.perfFastT = 0;
+    } else if (this.perfAvgMs < 17.3) {
+      this.perfFastT += dt;
+      this.perfSlowT = 0;
+    } else {
+      this.perfSlowT = Math.max(0, this.perfSlowT - dt * 0.5);
+      this.perfFastT = Math.max(0, this.perfFastT - dt * 0.5);
+    }
+    if (this.perfSlowT > 2.2 && this.autoStep < 5) {
+      this.autoStep += 1;
+      this.perfSlowT = 0;
+      this.perfFastT = 0;
+      this.applyQuality();
+    } else if (this.perfFastT > 9 && this.autoStep > 0) {
+      this.autoStep -= 1;
+      this.perfFastT = 0;
+      this.perfSlowT = 0;
+      this.applyQuality();
+    }
+  }
+
+  /** Vertical FOV actually used by the aim camera. Portrait touch play gets a wider view so the arena fits. */
+  private effectiveFov(): number {
+    const base = this.settings.fov;
+    if (!this.touchMode) return base;
+    const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    if (aspect >= 1) return base;
+    const halfH = THREE.MathUtils.degToRad(MIN_TOUCH_HFOV / 2);
+    const need = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(halfH) / aspect));
+    return Math.min(MAX_TOUCH_VFOV, Math.max(base, need));
   }
 
   updateSkins(skins: Record<WeaponId, string>): void {
@@ -460,11 +562,13 @@ export class GameEngine {
     const w = WEAPONS[this.currentWeapon];
     const mx = clamp(dxPx, -600, 600);
     const my = clamp(dyPx, -600, 600);
-    const zoomFactor = lerp(1, w.adsZoom * this.settings.adsSensitivity, easeInOutQuad(this.adsT));
+    const zoomFactor = lerp(1, w.adsZoom * this.settings.touchAdsSensitivity, easeInOutQuad(this.adsT));
     let sens = BASE_TOUCH_SENS * this.settings.touchSensitivity * zoomFactor;
     if (this.phase === 'playing') sens *= 1 - this.aimAssistSlow();
     this.player.yaw -= mx * sens;
     this.player.pitch -= my * sens;
+    // Track how fast the player is dragging so aim assist can step back during fast flicks.
+    this.dragAccum += Math.abs(mx * sens) + Math.abs(my * sens);
     const lim = Math.PI / 2 - 0.02;
     this.player.pitch = clamp(this.player.pitch, -lim, lim);
     // weapon sway (visual only)
@@ -494,20 +598,61 @@ export class GameEngine {
   touchJump(): void {
     if (!this.touchMode || this.phase !== 'playing' || this.isPlayerDowned()) return;
     this.jumpQueued = true;
+    this.vibrate(6);
+  }
+
+  /** Slide: burst of speed with a lower camera. Queues for a moment when pressed in the air. */
+  touchSlide(): void {
+    if (!this.touchMode || this.phase !== 'playing' || this.isPlayerDowned()) return;
+    this.requestSlide();
+  }
+
+  /** Crouch toggle for touch (tap on, tap off). Keyboard crouch is hold-to-crouch. */
+  touchCrouchToggle(): void {
+    if (!this.touchMode || this.phase !== 'playing' || this.isPlayerDowned()) return;
+    this.crouchToggled = !this.crouchToggled;
+    this.vibrate(6);
+    this.emitHud(true);
   }
 
   touchReload(): void {
     if (this.touchMode) this.startReload();
   }
 
-  /** Cycle to the next weapon; ignored in fixed-loadout modes (Tracking). */
+  /** Cycle to the next weapon in the current class; ignored in fixed-loadout modes (Tracking). */
   touchSwitchWeapon(): void {
     if (!this.touchMode) return;
     if (this.phase !== 'playing' && this.phase !== 'countdown') return;
     if (this.isInfiniteAmmo()) return;
-    const order: WeaponId[] = ['lumen', 'tempo', 'ember', 'drift', 'zenith'];
-    const idx = order.indexOf(this.currentWeapon);
-    this.switchWeapon(order[(idx + 1) % order.length]);
+    this.cycleWeapon(1);
+  }
+
+  /** Short touch vibration where the browser supports it (Android; iPhones do not). */
+  private vibrate(pattern: number | number[]): void {
+    if (!this.touchMode || !this.settings.vibration) return;
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') navigator.vibrate(pattern);
+    } catch {
+      /* vibration is optional */
+    }
+  }
+
+  private requestSlide(): void {
+    this.slideQueuedAt = this.clock;
+  }
+
+  /** Weapons you can switch between right now (the selected class, or the single fixed loadout weapon). */
+  private weaponCycle(): WeaponId[] {
+    if (this.config) return sessionWeapons(this.config.mode, this.config.weapon);
+    return classWeapons(this.currentWeapon);
+  }
+
+  private cycleWeapon(dir: 1 | -1): void {
+    const list = this.weaponCycle();
+    if (list.length <= 1) return;
+    const idx = list.indexOf(this.currentWeapon);
+    const next = list[(idx + dir + list.length) % list.length];
+    this.switchWeapon(next);
   }
 
   /** Toggle aim-down-sights on touch, since a held button would fight with the aiming thumb. */
@@ -544,6 +689,10 @@ export class GameEngine {
     this.touchMove.y = 0;
     this.touchLookActive = false;
     this.autoShooting = false;
+    this.crouchHeld = false;
+    this.crouchToggled = false;
+    this.slideT = 0;
+    this.slideQueuedAt = -10;
     this.keys.clear();
     this.applyWeaponVisibility(false);
     this.emitPhase();
@@ -586,6 +735,12 @@ export class GameEngine {
       ads: this.adsT > 0.5,
       aimAssist: this.settings.aimAssist,
       quality: this.quality,
+      autoStep: this.autoStep,
+      fov: this.camera.fov,
+      crouching: this.crouchHeld || this.crouchToggled,
+      sliding: this.slideT > 0,
+      eyeH: this.eyeH,
+      dragRate: this.dragRate,
       yaw: this.player.yaw,
       pitch: this.player.pitch,
       posX: this.player.pos.x,
@@ -776,48 +931,66 @@ export class GameEngine {
     this.keys.clear();
     this.firing = false;
     this.mouseRight = false;
+    this.crouchHeld = false;
+    this.slideQueuedAt = -10;
     this.touchMove.x = 0;
     this.touchMove.y = 0;
     this.touchLookActive = false;
   };
 
-  private onKeyDown = (e: KeyboardEvent): void => {
-    if (this.phase !== 'playing' && this.phase !== 'countdown') return;
-    if (e.code === 'Space' || e.code === 'Tab') e.preventDefault();
-    if (e.repeat) return;
-    this.keys.add(e.code);
-    if (this.phase !== 'playing') {
-      // allow weapon switching during countdown for comfort, nothing else
-      const slot = this.slotFromCode(e.code);
-      if (slot) this.switchWeaponBySlot(slot);
-      return;
-    }
-    if (e.code === 'Space') {
-      this.jumpQueued = true;
-      return;
-    }
-    if (e.code === 'KeyR') {
-      this.startReload();
-      return;
-    }
-    const slot = this.slotFromCode(e.code);
-    if (slot) this.switchWeaponBySlot(slot);
-  };
+  private boundKey(action: KeybindAction): string {
+    return this.settings.keybinds[action] || DEFAULT_KEYBINDS[action];
+  }
 
-  private slotFromCode(code: string): number | null {
-    if (code.startsWith('Digit')) {
-      const n = Number(code.slice(5));
-      if (n >= 1 && n <= 5) return n;
-    }
-    if (code.startsWith('Numpad')) {
-      const n = Number(code.slice(6));
-      if (n >= 1 && n <= 5) return n;
+  private actionForCode(code: string): KeybindAction | null {
+    const kb = this.settings.keybinds;
+    for (const action of Object.keys(kb) as KeybindAction[]) {
+      if (kb[action] === code) return action;
     }
     return null;
   }
 
+  private onKeyDown = (e: KeyboardEvent): void => {
+    if (this.phase !== 'playing' && this.phase !== 'countdown') return;
+    if (e.code === 'Tab') e.preventDefault();
+    if (e.repeat) return;
+    const action = this.actionForCode(e.code);
+    if (action && e.code !== 'F5' && e.code !== 'F11' && e.code !== 'F12') e.preventDefault();
+    this.keys.add(e.code);
+    if (!action) return;
+    if (action === 'crouch') {
+      this.crouchHeld = true;
+      return;
+    }
+    if (action === 'nextWeapon' || action === 'prevWeapon' || action.startsWith('slot')) {
+      this.handleWeaponAction(action);
+      return;
+    }
+    if (this.phase !== 'playing') return;
+    switch (action) {
+      case 'jump':
+        this.jumpQueued = true;
+        break;
+      case 'slide':
+        this.requestSlide();
+        break;
+      case 'reload':
+        this.startReload();
+        break;
+    }
+  };
+
+  private handleWeaponAction(action: KeybindAction): void {
+    if (action === 'nextWeapon') this.cycleWeapon(1);
+    else if (action === 'prevWeapon') this.cycleWeapon(-1);
+    else if (action === 'slot1' || action === 'slot2' || action === 'slot3' || action === 'slot4') {
+      this.switchWeaponBySlot(Number(action.slice(4)));
+    }
+  }
+
   private onKeyUp = (e: KeyboardEvent): void => {
     this.keys.delete(e.code);
+    if (e.code === this.boundKey('crouch')) this.crouchHeld = false;
   };
 
   private onMouseMove = (e: MouseEvent): void => {
@@ -860,10 +1033,7 @@ export class GameEngine {
     if (!this.locked || this.phase !== 'playing') return;
     e.preventDefault();
     if (Math.abs(e.deltaY) < 1) return;
-    const order: WeaponId[] = ['lumen', 'tempo', 'ember', 'drift', 'zenith'];
-    const idx = order.indexOf(this.currentWeapon);
-    const next = order[(idx + (e.deltaY > 0 ? 1 : order.length - 1)) % order.length];
-    this.switchWeapon(next);
+    this.cycleWeapon(e.deltaY > 0 ? 1 : -1);
   };
 
   /* ================================================================ */
@@ -888,6 +1058,18 @@ export class GameEngine {
     this.player.landKick = 0;
     this.player.strafeInput = 0;
     this.jumpQueued = false;
+    this.crouchHeld = false;
+    this.crouchToggled = false;
+    this.eyeH = EYE;
+    this.slideT = 0;
+    this.slideCooldownUntil = 0;
+    this.slideQueuedAt = -10;
+    this.dragAccum = 0;
+    this.dragRate = 0;
+    this.usedAuto = false;
+    this.usedAim = false;
+    this.perfSlowT = 0;
+    this.perfFastT = 0;
     this.combat = { hp: BOT_TUNING.playerHp, maxHp: BOT_TUNING.playerHp, downUntil: 0, invulnUntil: 0 };
 
     this.currentWeapon = this.config ? weaponForMode(this.config.mode, this.config.weapon) : 'lumen';
@@ -922,7 +1104,7 @@ export class GameEngine {
     this.trackingNextAt = 0;
     this.lastTrackingPattern = null;
     this.fx.reset();
-    this.camera.fov = this.settings.fov;
+    this.camera.fov = this.effectiveFov();
     this.camera.updateProjectionMatrix();
     this.applyWeaponVisibility();
     this.hudFx.showScope(false);
@@ -949,6 +1131,8 @@ export class GameEngine {
     this.phase = 'paused';
     this.firing = false;
     this.mouseRight = false;
+    this.crouchHeld = false;
+    this.slideQueuedAt = -10;
     this.touchMove.x = 0;
     this.touchMove.y = 0;
     this.touchLookActive = false;
@@ -971,7 +1155,7 @@ export class GameEngine {
     if (this.reloading.active) {
       // reload audio was cut on pause; replay the remaining foley at the remaining duration
       const remaining = Math.max(0.05, this.reloading.duration - (this.clock - this.reloading.start));
-      audio.startReload(WEAPONS[this.reloading.weapon].id as GunKind, remaining / this.reloading.duration);
+      audio.startReload(WEAPONS[this.reloading.weapon].class, remaining / this.reloading.duration);
     }
     this.hudFx.setActive(true);
     this.emitPhase();
@@ -1056,12 +1240,21 @@ export class GameEngine {
       primaryWeapon,
       startWeapon: weaponForMode(cfg.mode, cfg.weapon),
       skinId: cfg.skins[primaryWeapon] ?? 'standard',
+      // Report what the run actually used: AUTO can be switched off again before the finish line.
+      assistLevel: this.usedAim ? this.settings.aimAssist : 'off',
+      autoShoot: this.usedAuto,
+      assisted: this.usedAuto || this.usedAim,
+      touch: cfg.touch,
     };
 
     this.clearWorld();
     audio.stopReload();
     this.firing = false;
     this.mouseRight = false;
+    this.crouchHeld = false;
+    this.crouchToggled = false;
+    this.slideT = 0;
+    this.slideQueuedAt = -10;
     this.touchMove.x = 0;
     this.touchMove.y = 0;
     this.touchLookActive = false;
@@ -1096,12 +1289,20 @@ export class GameEngine {
     this.raf = requestAnimationFrame(this.frame);
     const rawDt = (now - this.lastFrame) / 1000;
     this.lastFrame = now;
+    const frameMs = Math.min(120, rawDt * 1000);
     const dt = clamp(rawDt, 0, 0.05);
     this.fps += (1 / Math.max(rawDt, 0.0001) - this.fps) * 0.05;
     this.time += dt;
 
     const phase = this.phase;
     if (phase === 'playing' || phase === 'countdown') this.clock += dt;
+
+    // Menus, pause and results only need 30 fps; Settings pauses the 3D backdrop completely.
+    if (phase === 'menu' || phase === 'ended' || phase === 'awaiting' || phase === 'paused') {
+      if (phase === 'menu' && this.backdropPaused) return;
+      if (now - this.lastMenuRender < 33) return;
+      this.lastMenuRender = now;
+    }
 
     if (phase === 'menu' || phase === 'ended') {
       this.arena.update(dt, this.time);
@@ -1140,7 +1341,11 @@ export class GameEngine {
     this.elapsed = Math.min(this.config!.duration, this.elapsed + dt);
     this.updatePlayer(dt, !downed);
     this.updateWeapon(dt, true);
+    this.updateDragRate(dt);
+    if (this.settings.autoShoot) this.usedAuto = true;
+    if (this.touchMode && this.settings.aimAssist !== 'off') this.usedAim = true;
     this.applyAimAssist(dt);
+    this.updatePerfGovernor(dt, frameMs);
     this.applyCamera(dt);
     this.updateWeaponPose(dt);
     this.updateMode(dt);
@@ -1170,10 +1375,11 @@ export class GameEngine {
   }
 
   private applyStaticView(): void {
-    this.camera.position.set(this.player.pos.x, this.player.pos.y + EYE, this.player.pos.z);
+    this.camera.position.set(this.player.pos.x, this.player.pos.y + this.eyeH, this.player.pos.z);
     this.camera.rotation.set(this.player.pitch + this.recPitch, this.player.yaw + this.recYaw, 0, 'YXZ');
-    if (Math.abs(this.camera.fov - this.settings.fov) > 0.001) {
-      this.camera.fov = this.settings.fov;
+    const fov = this.effectiveFov();
+    if (Math.abs(this.camera.fov - fov) > 0.001) {
+      this.camera.fov = fov;
       this.camera.updateProjectionMatrix();
     }
   }
@@ -1200,10 +1406,47 @@ export class GameEngine {
   /* Player movement + camera                                          */
   /* ================================================================ */
 
+  private startSlide(wx: number, wz: number, wl: number): void {
+    if (this.phase !== 'playing') return;
+    if (this.clock < this.slideCooldownUntil) return;
+    const p = this.player;
+    if (!p.onGround) return;
+    let dx = p.vel.x;
+    let dz = p.vel.z;
+    let sp = Math.hypot(dx, dz);
+    if (sp < 0.8) {
+      if (wl > 0.01) {
+        dx = wx;
+        dz = wz;
+        sp = wl;
+      } else {
+        dx = -Math.sin(p.yaw);
+        dz = -Math.cos(p.yaw);
+        sp = 1;
+      }
+    }
+    if (sp < 0.001) return;
+    this.slideDir.set(dx / sp, 0, dz / sp);
+    this.slideT = SLIDE_TIME;
+    this.vibrate(14);
+    this.emitHud(true);
+  }
+
+  /** Is the player low (crouched or sliding)? Tightens spread a little and makes bots miss more. */
+  private lowProfile(): boolean {
+    return this.crouchHeld || this.crouchToggled || this.slideT > 0;
+  }
+
+  private updateDragRate(dt: number): void {
+    const inst = this.dragAccum / Math.max(dt, 0.0001);
+    this.dragRate += (inst - this.dragRate) * Math.min(1, dt * 16);
+    this.dragAccum = 0;
+  }
+
   private updatePlayer(dt: number, allowMove: boolean): void {
     const p = this.player;
     const w = WEAPONS[this.currentWeapon];
-    const k = (code: string) => (this.keys.has(code) ? 1 : 0);
+    const down = (a: KeybindAction) => (this.keys.has(this.boundKey(a)) ? 1 : 0);
 
     let fwdIn = 0;
     let strafeIn = 0;
@@ -1212,8 +1455,8 @@ export class GameEngine {
         fwdIn = this.touchMove.y;
         strafeIn = this.touchMove.x;
       } else if (this.locked) {
-        fwdIn = k('KeyW') - k('KeyS');
-        strafeIn = k('KeyD') - k('KeyA');
+        fwdIn = down('forward') - down('back');
+        strafeIn = down('right') - down('left');
       }
     }
     p.strafeInput = strafeIn;
@@ -1231,20 +1474,51 @@ export class GameEngine {
       wz /= wl;
     }
 
-    const adsMove = lerp(1, w.adsMoveMult, easeInOutQuad(this.adsT));
-    const reloadSlow = this.reloading.active ? 0.94 : 1;
-    const maxSpeed = 6.2 * w.moveMult * adsMove * reloadSlow;
+    const crouchInput = allowMove && (this.crouchHeld || this.crouchToggled);
 
-    const rate = p.onGround ? (wl > 0.001 ? 14 : 11.5) : 2.6;
-    const blend = 1 - Math.exp(-rate * dt);
-    p.vel.x += (wx * maxSpeed - p.vel.x) * blend;
-    p.vel.z += (wz * maxSpeed - p.vel.z) * blend;
+    // Slide timer + cooldown
+    if (this.slideT > 0) {
+      this.slideT = Math.max(0, this.slideT - dt);
+      if (this.slideT <= 0) this.slideCooldownUntil = this.clock + SLIDE_COOLDOWN;
+    }
+    // Start a buffered slide on the ground (press in the air, slide on landing)
+    if (allowMove && p.onGround && this.phase === 'playing' && this.clock - this.slideQueuedAt < 0.3) {
+      this.slideQueuedAt = -10;
+      this.startSlide(wx, wz, wl);
+    }
+    const slideNow = allowMove && this.slideT > 0;
+
+    // Camera height: smooth crouch and slide transitions
+    const eyeTarget = !allowMove ? EYE : slideNow ? SLIDE_EYE : crouchInput ? CROUCH_EYE : EYE;
+    this.eyeH += (eyeTarget - this.eyeH) * Math.min(1, dt * 14);
+
+    if (slideNow) {
+      const t = 1 - this.slideT / SLIDE_TIME;
+      const speed = lerp(SLIDE_SPEED_START, SLIDE_SPEED_END, clamp(t, 0, 1));
+      const blendSlide = 1 - Math.exp(-16 * dt);
+      p.vel.x += (this.slideDir.x * speed - p.vel.x) * blendSlide;
+      p.vel.z += (this.slideDir.z * speed - p.vel.z) * blendSlide;
+    } else {
+      const adsMove = lerp(1, w.adsMoveMult, easeInOutQuad(this.adsT));
+      const reloadSlow = this.reloading.active ? 0.94 : 1;
+      const crouchSlow = crouchInput ? 0.56 : 1;
+      const maxSpeed = 6.2 * w.moveMult * adsMove * reloadSlow * crouchSlow;
+
+      const rate = p.onGround ? (wl > 0.001 ? 14 : 11.5) : 2.6;
+      const blend = 1 - Math.exp(-rate * dt);
+      p.vel.x += (wx * maxSpeed - p.vel.x) * blend;
+      p.vel.z += (wz * maxSpeed - p.vel.z) * blend;
+    }
 
     if (allowMove && this.jumpQueued) {
       this.jumpQueued = false;
       if (p.onGround) {
         p.vel.y = 6.7;
         p.onGround = false;
+        if (this.slideT > 0) {
+          this.slideT = 0;
+          this.slideCooldownUntil = this.clock + SLIDE_COOLDOWN;
+        }
       }
     } else if (!allowMove) {
       this.jumpQueued = false;
@@ -1301,7 +1575,7 @@ export class GameEngine {
     const bobAmp = 1 - this.adsT * 0.35;
     this.camera.position.set(
       p.pos.x + rightX * p.bobX * bobAmp,
-      p.pos.y + EYE + p.bobY * bobAmp - p.landKick,
+      p.pos.y + this.eyeH + p.bobY * bobAmp - p.landKick,
       p.pos.z + rightZ * p.bobX * bobAmp,
     );
 
@@ -1318,7 +1592,7 @@ export class GameEngine {
 
     this.camera.rotation.set(p.pitch + this.recPitch + shakeP, p.yaw + this.recYaw + shakeY, tilt + shakeR, 'YXZ');
 
-    const targetFov = this.settings.fov * lerp(1, w.adsZoom, easeInOutQuad(this.adsT));
+    const targetFov = this.effectiveFov() * lerp(1, w.adsZoom, easeInOutQuad(this.adsT));
     const newFov = lerp(this.camera.fov, targetFov, 1 - Math.exp(-18 * dt));
     if (Math.abs(newFov - this.camera.fov) > 0.0005) {
       this.camera.fov = newFov;
@@ -1345,7 +1619,7 @@ export class GameEngine {
     const fy = Math.sin(pitch);
     const fz = -Math.cos(yaw) * cp;
     const ox = this.player.pos.x;
-    const oy = this.player.pos.y + EYE;
+    const oy = this.player.pos.y + this.eyeH;
     const oz = this.player.pos.z;
     const cone = THREE.MathUtils.degToRad(coneDeg);
     let best: AssistTarget | null = null;
@@ -1381,7 +1655,9 @@ export class GameEngine {
     const t = this.findAssistTarget(window);
     if (!t) return 0;
     const prox = clamp(1 - t.gap / THREE.MathUtils.degToRad(window), 0, 1);
-    return p.slow * prox;
+    // Fast flicks are not slowed down: the slowdown only helps fine adjustment.
+    const flick = THREE.MathUtils.smoothstep(this.dragRate, 1.4, 3.6);
+    return p.slow * prox * (1 - flick);
   }
 
   /** Gentle pull toward the nearest target while the player is actively aiming; never snaps or tracks alone. */
@@ -1398,7 +1674,7 @@ export class GameEngine {
     const lim = Math.PI / 2 - 0.02;
     const pitch = clamp(this.player.pitch + this.recPitch, -lim, lim);
     const dx = t.x - this.player.pos.x;
-    const dy = t.y - (this.player.pos.y + EYE);
+    const dy = t.y - (this.player.pos.y + this.eyeH);
     const dz = t.z - this.player.pos.z;
     const dist = Math.hypot(dx, dy, dz) || 1;
     const wantYaw = Math.atan2(-dx, -dz);
@@ -1409,11 +1685,15 @@ export class GameEngine {
     const ePitch = wantPitch - pitch;
     const err = Math.hypot(eYaw, ePitch);
     if (err < 0.0008) return;
-    const k = 1 - Math.exp(-p.pull * dt);
+    // Fast flicks get much less pull so assist never fights a snap across a target.
+    const flick = THREE.MathUtils.smoothstep(this.dragRate, 1.8, 4.4);
+    const strength = 1 - 0.85 * flick;
+    if (strength <= 0.02) return;
+    const k = 1 - Math.exp(-p.pull * strength * dt);
     let dYaw = eYaw * k;
     let dPitch = ePitch * k;
     const step = Math.hypot(dYaw, dPitch);
-    const maxStep = p.max * dt;
+    const maxStep = p.max * strength * dt;
     if (step > maxStep) {
       const s = maxStep / step;
       dYaw *= s;
@@ -1475,7 +1755,7 @@ export class GameEngine {
     (Object.keys(this.models) as WeaponId[]).forEach((id) => {
       const m = this.models[id];
       let vis = showCurrent && id === this.currentWeapon;
-      if (vis && id === 'zenith' && (this.phase === 'playing' || this.phase === 'countdown') && this.scopeActive()) vis = false;
+      if (vis && WEAPONS[id].scoped && (this.phase === 'playing' || this.phase === 'countdown') && this.scopeActive()) vis = false;
       m.group.visible = vis;
     });
   }
@@ -1490,7 +1770,8 @@ export class GameEngine {
     if (w.scoped && e > 0.6) {
       extra = Math.max(0, Math.sin(this.clock * 1.15) * 0.02 + Math.sin(this.clock * 0.63) * 0.012) + speedRatio * 0.35;
     }
-    return Math.max(0.004, base + this.bloom + movePen + extra);
+    const low = this.lowProfile() ? 0.84 : 1;
+    return Math.max(0.004, (base + this.bloom + movePen + extra) * low);
   }
 
   private startReload(): void {
@@ -1501,7 +1782,8 @@ export class GameEngine {
     if (this.ammo[this.currentWeapon] >= w.magSize) return;
     this.reloading = { active: true, weapon: this.currentWeapon, start: this.clock, duration: w.reloadTime };
     this.autoReloadAt = 0;
-    audio.startReload(w.id as GunKind);
+    audio.startReload(w.class);
+    this.vibrate(8);
     this.emitHud(true);
   }
 
@@ -1512,8 +1794,10 @@ export class GameEngine {
     }
   }
 
+  /** Slot keys pick a weapon inside the current class (1-4). */
   private switchWeaponBySlot(slot: number): void {
-    const id = (Object.keys(WEAPONS) as WeaponId[]).find((wid) => WEAPONS[wid].slot === slot);
+    const list = this.weaponCycle();
+    const id = list[slot - 1];
     if (id) this.switchWeapon(id);
   }
 
@@ -1693,6 +1977,7 @@ export class GameEngine {
       if (this.clock - this.lastEmptyClick > 0.22) {
         this.lastEmptyClick = this.clock;
         audio.emptyClick();
+        this.vibrate(22);
       }
       if (!this.reloading.active) this.startReload();
       return;
@@ -1726,11 +2011,13 @@ export class GameEngine {
     const muzzlePos = this.tmpF;
     model.muzzle.getWorldPosition(muzzlePos);
     this.fx.flashLight(muzzlePos, model.flashColor, model.flashLight, model.flashTime * 1.1);
-    audio.gunshot(w.id as GunKind);
+    audio.gunshot(w.class);
+    // Semi-auto shots give one short pulse. Full-auto weapons rely on hit pulses instead of a constant buzz.
+    if (!w.auto) this.vibrate(w.class === 'sniper' || w.class === 'cannon' ? 14 : 9);
 
     // hitscan
     const hit = this.castRay(origin, dir);
-    const tracer = TRACERS[w.id];
+    const tracer = TRACERS[w.class];
     const dist = Math.max(0.6, origin.distanceTo(hit.point));
     this.fx.spawnTracerDir(muzzlePos, dir, dist, tracer.color, tracer.radius, tracer.life, 0.8);
 
@@ -1947,6 +2234,7 @@ export class GameEngine {
       this.bumpCombo();
       this.ensureProjectionFresh();
       this.hudFx.hitmarker(head ? 'head' : 'body');
+      this.vibrate(head ? 16 : 8);
       if (this.settings.hitSounds) audio.hitmarker(head, false);
       if (this.settings.damageNumbers) this.hudFx.popNumber(String(Math.round(dmg)), point, this.camera, head ? 'head' : 'dmg');
       this.fx.spawnBurst(point, head ? 0xffb057 : 0xff9a52, head ? 6 : 4, 2.8, 0.042, 0.3, { up: 0.2, grav: 2, jitter: 0.04 });
@@ -1958,6 +2246,7 @@ export class GameEngine {
         this.bumpCombo();
         audio.destroy('target');
         this.hudFx.hitmarker(head ? 'headkill' : 'kill');
+        this.vibrate(28);
         if (this.settings.hitSounds) audio.hitmarker(head, true);
         this.fx.spawnRing(t.pos, 0xffa25e, t.radius * 1.4, t.radius * 6.5, 0.36);
         this.fx.spawnBurst(t.pos, 0xff8a3d, 22, 6, 0.08, 0.6, { up: 0.4 });
@@ -2004,6 +2293,7 @@ export class GameEngine {
     this.fx.spawnRing(t.pos, head ? 0xffb057 : color, t.radius * 1.3, t.radius * 6, 0.34);
     audio.destroy(head ? 'core' : 'target');
     this.hudFx.hitmarker(head ? 'headkill' : 'kill');
+    this.vibrate(28);
     if (this.settings.hitSounds) audio.hitmarker(head, true);
     if (this.settings.damageNumbers) this.hudFx.popNumber(`+${Math.round(gained)}`, point, this.camera, head ? 'core' : 'score');
 
@@ -2036,6 +2326,7 @@ export class GameEngine {
 
     this.ensureProjectionFresh();
     this.hudFx.hitmarker(head ? 'head' : 'body');
+    this.vibrate(head ? 16 : 8);
     if (this.settings.hitSounds) audio.hitmarker(head, false);
     if (this.settings.damageNumbers) this.hudFx.popNumber(String(Math.round(dmg)), point, this.camera, head ? 'head' : 'dmg');
     this.fx.spawnBurst(point, head ? 0xffb057 : 0xbfd8ff, head ? 8 : 5, 3.4, 0.045, 0.34, { up: 0.2, grav: 5, jitter: 0.05 });
@@ -2050,6 +2341,7 @@ export class GameEngine {
       this.stats.weaponKills[this.currentWeapon] = (this.stats.weaponKills[this.currentWeapon] ?? 0) + 1;
       audio.destroy('bot');
       this.hudFx.hitmarker(head ? 'headkill' : 'kill');
+      this.vibrate(28);
       if (this.settings.hitSounds) audio.hitmarker(head, true);
       if (this.settings.damageNumbers) this.hudFx.popNumber(`+${Math.round(gained)}`, point, this.camera, 'score');
       const center = this.tmpBurst.set(b.pos.x, b.pos.y + 1.25, b.pos.z);
@@ -2884,7 +3176,7 @@ export class GameEngine {
     const playerSpeed = Math.hypot(this.player.vel.x, this.player.vel.z);
     const moveFactor = clamp(1 - playerSpeed * 0.09, 0.45, 1);
     const airFactor = this.player.onGround ? 1 : 0.65;
-    const chance = clamp(baseChance * (0.7 + 0.36 * diff) * distFactor * moveFactor * airFactor, 0.04, 0.72);
+    const chance = clamp(baseChance * (0.7 + 0.36 * diff) * distFactor * moveFactor * airFactor * (this.lowProfile() ? 0.82 : 1), 0.04, 0.72);
     const hit = Math.random() < chance;
 
     let end: THREE.Vector3;
@@ -3045,6 +3337,10 @@ export class GameEngine {
       ads: this.adsT > 0.5,
       autoShoot: this.settings.autoShoot,
       autoShooting: this.autoShooting,
+      crouching: this.crouchHeld || this.crouchToggled,
+      sliding: this.slideT > 0,
+      assisted: this.usedAuto || this.usedAim || this.settings.autoShoot || (this.config.touch && this.settings.aimAssist !== 'off'),
+      quality: this.quality,
     };
     this.callbacks.onHud(hud);
   }

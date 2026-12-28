@@ -180,6 +180,40 @@ const PATHS: Record<string, JSX.Element> = {
       <path d="M8.5 20h7M12 16.5V20" />
     </>
   ),
+  crouch: <path d="M12 3.5v9.5M8 9.5l4 4 4-4M4.5 20h15" />,
+  slide: (
+    <>
+      <path d="M3 7.5h9M2 12h10M4.5 16.5h8" />
+      <path d="M14 12h6M17.8 8.6 20.8 12l-3 3.4" />
+    </>
+  ),
+  rotate: (
+    <>
+      <rect x="9" y="8" width="6" height="10" rx="1.4" />
+      <path d="M5.5 7.5A8 8 0 0 1 19 9.5M19.5 4.5v5h-5M18.5 16.5A8 8 0 0 1 5 14.5M4.5 19.5v-5h5" />
+    </>
+  ),
+  install: <path d="M12 3.5v10M8 10l4 4 4-4M4.5 17v3.5h15V17" />,
+  vibrate: (
+    <>
+      <rect x="8" y="4.5" width="8" height="15" rx="2" />
+      <path d="M4.5 9v6M2 10.5v3M19.5 9v6M22 10.5v3" />
+    </>
+  ),
+  layout: (
+    <>
+      <rect x="3.5" y="4" width="17" height="16" rx="2" />
+      <circle cx="8" cy="15" r="2" />
+      <circle cx="16" cy="9" r="2" />
+      <circle cx="16" cy="15" r="1.2" />
+    </>
+  ),
+  keyboard: (
+    <>
+      <rect x="2.5" y="6.5" width="19" height="11" rx="2" />
+      <path d="M6 10h.5M9.5 10h.5M13 10h.5M16.5 10h.5M6 13.5h.5M9.5 13.5h.5M13 13.5h.5M16.5 13.5h.5M8 16h8" />
+    </>
+  ),
 };
 
 const FILLED: Record<string, boolean> = { play: true };

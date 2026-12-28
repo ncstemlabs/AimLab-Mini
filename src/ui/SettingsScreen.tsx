@@ -1,9 +1,108 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CROSSHAIR_COLORS, defaultSettings } from '../game/config';
 import { deviceLabel, resolveControlScheme, resolveQuality, type DeviceKind } from '../game/device';
 import type { CrosshairSettings, Profile, Settings } from '../game/types';
 import { Icon } from './icons';
 import { Segmented, Slider, Toggle, sfx } from './shared';
+import { KeybindEditor } from './KeybindEditor';
+import { TouchLayoutEditor } from './TouchLayoutEditor';
+
+interface InstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
+// Browsers fire beforeinstallprompt once, often on the first page load long before Settings opens.
+// Keep the event at module scope so the Install card can always use it.
+let deferredInstall: InstallPromptEvent | null = null;
+const installWatchers = new Set<(evt: InstallPromptEvent | null) => void>();
+function setDeferredInstall(evt: InstallPromptEvent | null) {
+  deferredInstall = evt;
+  installWatchers.forEach((w) => w(evt));
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    setDeferredInstall(e as InstallPromptEvent);
+  });
+  window.addEventListener('appinstalled', () => setDeferredInstall(null));
+}
+
+function InstallCard() {
+  const [evt, setEvt] = useState<InstallPromptEvent | null>(deferredInstall);
+  const [installed, setInstalled] = useState(false);
+
+  useEffect(() => {
+    installWatchers.add(setEvt);
+    setEvt(deferredInstall);
+    const onInstalled = () => {
+      setInstalled(true);
+      setEvt(null);
+    };
+    window.addEventListener('appinstalled', onInstalled);
+    const standalone =
+      (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+      (navigator as unknown as { standalone?: boolean }).standalone === true;
+    if (standalone) setInstalled(true);
+    return () => {
+      installWatchers.delete(setEvt);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
+  }, []);
+
+  const ua = navigator.userAgent;
+  const ios = /iPad|iPhone|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+
+  return (
+    <section className="panel-card settings-card settings-install">
+      <div className="panel-card-head">
+        <h3>
+          <Icon name="install" size={16} /> Install app
+        </h3>
+        <span>Home screen & offline</span>
+      </div>
+      {installed ? (
+        <p className="settings-copy">VECTOR is installed on this device. It opens full screen from its own icon and keeps working without a network connection.</p>
+      ) : (
+        <>
+          <p className="settings-copy">
+            Add VECTOR to your home screen. It opens full screen with its own icon, and after the first visit it loads without a network connection.
+          </p>
+          {evt ? (
+            <button
+              type="button"
+              className="btn btn-primary btn-md"
+              onClick={async () => {
+                sfx.click();
+                const prompt = evt;
+                // A prompt event works once: consume it either way.
+                setDeferredInstall(null);
+                try {
+                  await prompt.prompt();
+                  const choice = await prompt.userChoice;
+                  if (choice.outcome === 'accepted') setInstalled(true);
+                } catch {
+                  /* the browser can reject a stale prompt; the manual steps below still apply */
+                }
+                setEvt(null);
+              }}
+            >
+              <Icon name="install" size={15} /> <span>INSTALL VECTOR</span>
+            </button>
+          ) : (
+            <div className="settings-note">
+              <Icon name="info" size={13} />{' '}
+              {ios
+                ? 'On iPhone and iPad: tap Share, then Add to Home Screen.'
+                : 'Open the browser menu, then pick Install app or Add to Home screen.'}
+            </div>
+          )}
+        </>
+      )}
+      <p className="settings-copy settings-copy-small">Progress, settings and records stay in this browser on this device.</p>
+    </section>
+  );
+}
 
 export function SettingsScreen({
   profile,
@@ -19,6 +118,7 @@ export function SettingsScreen({
   const s = profile.settings;
   const c = s.crosshair;
   const [confirmReset, setConfirmReset] = useState(false);
+  const [layoutOpen, setLayoutOpen] = useState(false);
   const activeScheme = resolveControlScheme(s.controlScheme, device);
   const quality = resolveQuality(s.graphicsQuality, device);
   const deviceIcon = device === 'mobile' ? 'phone' : device === 'tablet' ? 'tablet' : 'monitor';
@@ -59,7 +159,10 @@ export function SettingsScreen({
           </div>
           <Slider label="Mouse sensitivity" value={s.sensitivity} min={0.1} max={3} step={0.01} onChange={(v) => setSettings({ sensitivity: v })} format={(v) => v.toFixed(2)} hint="Raw mouse input. No smoothing or acceleration." />
           <Slider label="ADS sensitivity" value={s.adsSensitivity} min={0.2} max={1.8} step={0.05} onChange={(v) => setSettings({ adsSensitivity: v })} format={(v) => `×${v.toFixed(2)}`} hint="Extra multiplier while aiming down sights. Scales with zoom." />
-          <Slider label="Field of view" value={s.fov} min={60} max={110} step={1} onChange={(v) => setSettings({ fov: Math.round(v) })} format={(v) => `${Math.round(v)}°`} hint="Vertical FOV. Lower is more zoomed in." />
+          <Slider label="Field of view" value={s.fov} min={60} max={110} step={1} onChange={(v) => setSettings({ fov: Math.round(v) })} format={(v) => `${Math.round(v)}°`} hint="Vertical FOV in landscape. Lower is more zoomed in. When a phone is held upright, touch play widens the view so targets stay on screen." />
+          <div className="settings-note">
+            <Icon name="info" size={13} /> Turn a phone sideways before a session for the widest view. Portrait play gets a wider vertical view and remembers your choice.
+          </div>
         </section>
 
         <section className="panel-card settings-card settings-controls">
@@ -100,7 +203,7 @@ export function SettingsScreen({
               { value: 'medium', label: 'MEDIUM' },
               { value: 'high', label: 'HIGH' },
             ]}
-            hint="Gently guides your crosshair toward a nearby target while you aim with touch, with a light slowdown on target. It never snaps or aims for you, and only runs during touch play."
+            hint="Gently guides your crosshair toward a nearby target while you aim with touch, with a light slowdown on target. It never snaps or aims for you, backs off during fast flicks, and only runs during touch play."
           />
           <Toggle
             label="Auto-shoot"
@@ -109,7 +212,7 @@ export function SettingsScreen({
             onChange={(v) => setSettings({ autoShoot: v })}
           />
           <div className="settings-note">
-            <Icon name="info" size={13} /> During touch play you can switch Auto-shoot on or off at any time with the AUTO button beside the fire button.
+            <Icon name="info" size={13} /> Assisted runs (touch play with aim assist or auto-shoot) never overwrite clean records. They keep their own best scores, shown in Stats. During touch play, AUTO is a button on screen.
           </div>
         </section>
 
@@ -121,6 +224,7 @@ export function SettingsScreen({
             <span>{activeScheme === 'touch' ? 'Active now' : 'Used with Touch scheme'}</span>
           </div>
           <Slider label="Touch sensitivity" value={s.touchSensitivity} min={0.3} max={2.5} step={0.05} onChange={(v) => setSettings({ touchSensitivity: v })} format={(v) => v.toFixed(2)} hint="Drag-to-look speed on the aim area." />
+          <Slider label="Touch ADS sensitivity" value={s.touchAdsSensitivity} min={0.2} max={1.8} step={0.05} onChange={(v) => setSettings({ touchAdsSensitivity: v })} format={(v) => `×${v.toFixed(2)}`} hint="Extra drag multiplier while aiming down sights or using a scope. Scales with zoom." />
           <Slider label="Joystick size" value={s.joystickSize} min={0.7} max={1.5} step={0.05} onChange={(v) => setSettings({ joystickSize: v })} format={(v) => `×${v.toFixed(2)}`} />
           <Slider label="Button size" value={s.buttonSize} min={0.7} max={1.5} step={0.05} onChange={(v) => setSettings({ buttonSize: v })} format={(v) => `×${v.toFixed(2)}`} />
           <Slider label="Button opacity" value={s.buttonOpacity} min={0.25} max={1} step={0.01} onChange={(v) => setSettings({ buttonOpacity: v })} format={pct} hint="Translucent controls keep the arena visible. Buttons become solid while pressed." />
@@ -132,8 +236,33 @@ export function SettingsScreen({
               { value: 'right', label: 'RIGHT-HANDED' },
               { value: 'left', label: 'LEFT-HANDED' },
             ]}
-            hint="Right-handed puts the joystick on the left and buttons on the right. Left-handed mirrors both sides."
+            hint="Right-handed puts the move zone and buttons on the left and right. Left-handed mirrors the sides. The joystick floats to your thumb inside the move zone."
           />
+          <Segmented
+            label="Button preset"
+            value={s.touchButtonPreset}
+            onChange={(v) => setSettings({ touchButtonPreset: v, touchButtonPos: v === 'custom' ? s.touchButtonPos : {} })}
+            options={[
+              { value: 'default', label: 'STANDARD' },
+              { value: 'compact', label: 'COMPACT' },
+              { value: 'claw', label: 'CLAW' },
+              { value: 'custom', label: 'CUSTOM' },
+            ]}
+            hint="Standard is a balanced cluster. Compact pulls buttons in for small screens. Claw puts upper buttons under your index fingers. Custom uses positions you set yourself."
+          />
+          <div className="settings-action-row">
+            <button
+              type="button"
+              className="btn btn-secondary btn-md"
+              onClick={() => {
+                sfx.click();
+                setLayoutOpen(true);
+              }}
+            >
+              <Icon name="layout" size={15} /> <span>MOVE BUTTONS</span>
+            </button>
+            <span className="settings-action-note">Drag every touch button — FIRE, AIM, AUTO, JUMP, RELOAD, SWAP, CROUCH, SLIDE and PAUSE — to the spot you like. Sizes stay the same.</span>
+          </div>
           <Segmented
             label="HUD layout"
             value={s.hudLayout}
@@ -144,6 +273,19 @@ export function SettingsScreen({
             ]}
             hint="Compact hides keyboard hints and weapon slots for a cleaner view. Touch play always uses the compact HUD."
           />
+        </section>
+
+        <section className="panel-card settings-card settings-keybinds">
+          <div className="panel-card-head">
+            <h3>
+              <Icon name="keyboard" size={16} /> Keybinds
+            </h3>
+            <span>Keyboard</span>
+          </div>
+          <KeybindEditor keybinds={s.keybinds} onChange={(kb) => setSettings({ keybinds: kb })} />
+          <div className="settings-note">
+            <Icon name="info" size={13} /> Weapon slots 1–4 pick guns inside the current weapon class. Q and E cycle through that class too. Keybinds also work during touch play, for example on a tablet with a keyboard.
+          </div>
         </section>
 
         <section className="panel-card settings-card">
@@ -198,10 +340,11 @@ export function SettingsScreen({
             <span>Feel & readability</span>
           </div>
           <Toggle label="Hit sounds" description="Crisp confirmation ticks on hit markers. Headshots ring higher." checked={s.hitSounds} onChange={(v) => setSettings({ hitSounds: v })} />
+          <Toggle label="Vibration" description="Short haptic pulse on touch fire, hits, kills and jumps. Stronger on headshots and kills. Needs a phone or tablet that supports vibration." checked={s.vibration} onChange={(v) => setSettings({ vibration: v })} />
           <Toggle label="Screen shake" description="Short camera kick on shots. Scaled by weapon power." checked={s.screenShake} onChange={(v) => setSettings({ screenShake: v })} />
           <Toggle label="Damage numbers" description="Floating damage and score popups at the hit point." checked={s.damageNumbers} onChange={(v) => setSettings({ damageNumbers: v })} />
           <div className="settings-note">
-            <Icon name="info" size={14} /> The crosshair gap grows with real weapon spread, so it always shows your true accuracy cone.
+            <Icon name="info" size={14} /> The crosshair gap grows with real weapon spread, so it always shows your true accuracy cone. Crouching and sliding tighten it.
           </div>
         </section>
 
@@ -237,10 +380,13 @@ export function SettingsScreen({
             ]}
             hint={`Auto picks ${quality.toUpperCase()} on this ${deviceLabel(device).toLowerCase()}. Low caps render resolution, cuts particles and turns off extra lights; medium sits in between; high is full quality.`}
           />
+          <Toggle label="Show FPS" description="Shows frame rate and the current quality tier under the mode card during play and in the pause menu." checked={s.showFps} onChange={(v) => setSettings({ showFps: v })} />
           <div className="settings-note">
-            <Icon name="info" size={13} /> Lower quality reduces heat and battery use on phones and tablets. No shadow maps are rendered at any quality level.
+            <Icon name="info" size={13} /> Auto quality watches real frame time. If frames stay slow it steps resolution down one tier at a time, and it steps back up when there is headroom. Menus render at 30 FPS to save battery.
           </div>
         </section>
+
+        <InstallCard />
 
         <section className="panel-card settings-card settings-data">
           <div className="panel-card-head">
@@ -294,6 +440,10 @@ export function SettingsScreen({
           )}
         </section>
       </div>
+
+      {layoutOpen && (
+        <TouchLayoutEditor settings={s} update={setSettings} onClose={() => setLayoutOpen(false)} />
+      )}
     </div>
   );
 }

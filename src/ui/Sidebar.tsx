@@ -1,4 +1,5 @@
-import { levelInfo, rankForLevel, resolveDifficulty, MODES, WEAPONS, isFixedLoadout, weaponForMode } from '../game/config';
+import { levelInfo, rankForLevel, resolveDifficulty, MODES, WEAPONS, WEAPON_CLASSES, isFixedLoadout, weaponForMode } from '../game/config';
+import { formatKey } from '../game/keybinds';
 import type { Profile } from '../game/types';
 import { Icon, LogoMark } from './icons';
 import { sfx } from './shared';
@@ -85,6 +86,7 @@ export function HomeOverlay({ profile, onStart, touch = false }: { profile: Prof
   const weapon = WEAPONS[weaponForMode(profile.selected.mode, profile.selected.weapon)];
   const diff = resolveDifficulty(profile.selected.difficulty, profile.selected.custom, profile.selected.mode);
   const best = profile.records.modes[profile.selected.mode];
+  const kb = profile.settings.keybinds;
   return (
     <div className="home-overlay">
       <div className="home-top">
@@ -116,7 +118,7 @@ export function HomeOverlay({ profile, onStart, touch = false }: { profile: Prof
           <div>
             <span>{fixed ? 'LOADOUT' : 'WEAPON'}</span>
             <strong>{weapon.name}</strong>
-            <em>{fixed ? 'Unlimited ammo' : weapon.role}</em>
+            <em>{fixed ? 'Unlimited ammo' : `${WEAPON_CLASSES[weapon.class].short} · ${weapon.role}`}</em>
           </div>
           <div>
             <span>DIFFICULTY</span>
@@ -145,7 +147,7 @@ export function HomeOverlay({ profile, onStart, touch = false }: { profile: Prof
             </span>
             <span className="dot-sep">·</span>
             <span>
-              <kbd>Buttons</kbd> fire, aim, jump
+              <kbd>Buttons</kbd> fire, aim, jump, crouch, slide
             </span>
           </div>
         ) : (
@@ -159,7 +161,10 @@ export function HomeOverlay({ profile, onStart, touch = false }: { profile: Prof
             </span>
             <span className="dot-sep">·</span>
             <span>
-              <kbd>1–5</kbd> weapons
+              <kbd>
+                {formatKey(kb.slot1)}–{formatKey(kb.slot4)}
+              </kbd>{' '}
+              class guns
             </span>
           </div>
         )}

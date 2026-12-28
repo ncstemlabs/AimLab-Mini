@@ -104,14 +104,23 @@ export class HudFX {
   }
 
   hitmarker(kind: 'body' | 'head' | 'kill' | 'headkill'): void {
-    this.hm.classList.remove('show', 'head', 'kill');
+    const kill = kind === 'kill' || kind === 'headkill';
+    const head = kind === 'head' || kind === 'headkill';
+    this.hm.classList.remove('show', 'head', 'kill', 'big');
+    this.ch.classList.remove('killpop');
     // force reflow so the animation restarts even on rapid hits
     void this.hm.offsetWidth;
-    if (kind === 'head' || kind === 'headkill') this.hm.classList.add('head');
-    if (kind === 'kill' || kind === 'headkill') this.hm.classList.add('kill');
+    if (head) this.hm.classList.add('head');
+    if (kill) this.hm.classList.add('kill');
+    if (kill || head) this.hm.classList.add('big');
     this.hm.classList.add('show');
+    // kills and headshots add a short expanding ring around the crosshair
+    if (kill || head) this.ch.classList.add('killpop');
     window.clearTimeout(this.hmTimeout);
-    this.hmTimeout = window.setTimeout(() => this.hm.classList.remove('show'), 190);
+    this.hmTimeout = window.setTimeout(() => {
+      this.hm.classList.remove('show');
+      this.ch.classList.remove('killpop');
+    }, kill ? 340 : head ? 250 : 190);
   }
 
   miss(): void {

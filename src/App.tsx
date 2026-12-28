@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   MODES,
-  MODE_ORDER,
   WEAPONS,
   WEAPON_ORDER,
   clamp,
@@ -41,6 +40,7 @@ import { Icon } from './ui/icons';
 import { sfx } from './ui/shared';
 
 type Screen = MenuScreen | 'game';
+type Gate = 'rotate' | 'guide' | null;
 
 function computeBreakdown(raw: SessionResult): ResultBreakdown {
   const kpm = raw.timePlayed > 0 ? raw.kills / (raw.timePlayed / 60) : 0;
@@ -66,6 +66,7 @@ export default function App() {
   const [hud, setHud] = useState<HudState | null>(null);
   const [result, setResult] = useState<ResultView | null>(null);
   const [lockMsg, setLockMsg] = useState<string | null>(null);
+  const [gate, setGate] = useState<Gate>(null);
   const deviceKind = useMemo(() => detectDeviceKind(), []);
   const touchMode = resolveControlScheme(profile.settings.controlScheme, deviceKind) === 'touch';
 
@@ -81,7 +82,10 @@ export default function App() {
     (raw: SessionResult) => {
       const p = profileRef.current;
       const prevInfo = levelInfo(p.xp);
-      const prevRec = p.records.modes[raw.mode] ?? null;
+      const assisted = raw.assisted;
+      const modeSet = assisted ? p.records.assistedModes : p.records.modes;
+      const weaponSet = assisted ? p.records.assistedWeapons : p.records.weapons;
+      const prevRec = modeSet[raw.mode] ?? null;
       const prevBest = prevRec ? prevRec.score : null;
       const completed = raw.completed;
 
@@ -100,7 +104,7 @@ export default function App() {
       const pbDelta = prevBest === null ? 0 : raw.score - prevBest;
 
       const now = Date.now();
-      const modesRec = { ...p.records.modes };
+      const modesRec = { ...modeSet };
       if (completed && raw.score > 0 && (!prevRec || raw.score > prevRec.score)) {
         modesRec[raw.mode] = {
           score: raw.score,
@@ -112,11 +116,11 @@ export default function App() {
           date: now,
         };
       }
-      const weaponsRec = { ...p.records.weapons };
+      const weaponsRec = { ...weaponSet };
       if (completed) {
         for (const wid of WEAPON_ORDER) {
           const ws = raw.weaponScores[wid] ?? 0;
-          if (ws > 0 && (!weaponsRec[wid] || ws > weaponsRec[wid].score)) {
+          if (ws > 0 && (!weaponsRec[wid] || ws > weaponsRec[wid]!.score)) {
             const wShots = raw.weaponShots?.[wid] ?? 0;
             const wHits = raw.weaponHits?.[wid] ?? 0;
             weaponsRec[wid] = {
@@ -140,6 +144,9 @@ export default function App() {
         timePlayed: raw.timePlayed,
         completed,
         date: now,
+        assist: raw.assistLevel,
+        autoShoot: raw.autoShoot,
+        assisted,
       };
       const history = [...p.history, entry].slice(-60);
 
@@ -163,7 +170,9 @@ export default function App() {
           sessions: p.stats.sessions + 1,
           completedSessions: p.stats.completedSessions + (completed ? 1 : 0),
         },
-        records: { modes: modesRec, weapons: weaponsRec },
+        records: assisted
+          ? { ...p.records, assistedModes: modesRec, assistedWeapons: weaponsRec }
+          : { ...p.records, modes: modesRec, weapons: weaponsRec },
         history,
       };
       updateProfile(() => updated);
@@ -257,6 +266,12 @@ export default function App() {
     engineRef.current?.updateSkins(profile.skins);
   }, [profile.skins]);
 
+  /* Settings covers the menu with dense cards: stop drawing the 3D backdrop behind it. */
+  useEffect(() => {
+    engineRef.current?.setBackdropPaused(screen === 'settings');
+    return () => engineRef.current?.setBackdropPaused(false);
+  }, [screen]);
+
   /* ---------------- Navigation + session control ---------------- */
   const navigate = useCallback((target: MenuScreen) => {
     const engine = engineRef.current;
@@ -264,10 +279,11 @@ export default function App() {
     setResult(null);
     setHud(null);
     setLockMsg(null);
+    setGate(null);
     setScreen(target);
   }, []);
 
-  const startSession = useCallback(() => {
+  const startEngine = useCallback(() => {
     const engine = engineRef.current;
     if (!engine) return;
     const p = profileRef.current;
@@ -290,6 +306,52 @@ export default function App() {
     setScreen('game');
     engine.startSession(config);
   }, []);
+
+  /**
+   * Touch sessions pass two small gates once:
+   *  - portrait phones get a clear "turn sideways" prompt (can be skipped; remembered),
+   *  - the very first touch session shows the thumb map before the countdown starts.
+   */
+  const proceedStart = useCallback(() => {
+    const p = profileRef.current;
+    const touch = resolveControlScheme(p.settings.controlScheme, detectDeviceKind()) === 'touch';
+    const portrait = window.innerHeight > window.innerWidth;
+    if (touch && portrait && !p.flags.portraitOk) {
+      setGate('rotate');
+      return;
+    }
+    if (touch && !p.flags.touchGuideSeen) {
+      setGate('guide');
+      return;
+    }
+    setGate(null);
+    startEngine();
+  }, [startEngine]);
+
+  const startSession = proceedStart;
+
+  useEffect(() => {
+    if (gate !== 'rotate') return;
+    const onResize = () => {
+      if (window.innerWidth > window.innerHeight) proceedStart();
+    };
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+    };
+  }, [gate, proceedStart]);
+
+  const allowPortrait = useCallback(() => {
+    updateProfile((p) => ({ ...p, flags: { ...p.flags, portraitOk: true } }));
+    proceedStart();
+  }, [proceedStart, updateProfile]);
+
+  const dismissGuide = useCallback(() => {
+    updateProfile((p) => ({ ...p, flags: { ...p.flags, touchGuideSeen: true } }));
+    proceedStart();
+  }, [proceedStart, updateProfile]);
 
   const resetAll = useCallback(() => {
     clearProfile();
@@ -357,7 +419,9 @@ export default function App() {
 
       {screen === 'game' && (
         <>
-          {(phase === 'playing' || phase === 'countdown' || phase === 'paused') && <Hud hud={hud} touch={touchMode} layout={profile.settings.hudLayout} />}
+          {(phase === 'playing' || phase === 'countdown' || phase === 'paused') && (
+            <Hud hud={hud} touch={touchMode} layout={profile.settings.hudLayout} settings={profile.settings} />
+          )}
 
           {touchMode && engineRef.current && (phase === 'playing' || phase === 'countdown') && (
             <TouchControls
@@ -423,6 +487,113 @@ export default function App() {
             <Results result={result} onRetry={startSession} onChangeMode={() => navigate('modes')} onMainMenu={() => navigate('menu')} />
           )}
         </>
+      )}
+
+      {gate === 'rotate' && (
+        <div className="overlay gate-overlay">
+          <div className="gate-panel">
+            <div className="gate-icon">
+              <Icon name="rotate" size={34} />
+            </div>
+            <div className="eyebrow">WIDER VIEW</div>
+            <h2>Turn your phone sideways</h2>
+            <p>
+              The arena is wide. In landscape you see the whole field at once, so targets never start outside your view. Rotate the phone and the session
+              starts by itself.
+            </p>
+            <div className="gate-thumbs" aria-hidden="true">
+              <span className="gate-phone" />
+              <span className="gate-turn">↻</span>
+            </div>
+            <div className="gate-actions">
+              <button
+                className="btn btn-primary btn-lg"
+                onClick={() => {
+                  sfx.click();
+                  allowPortrait();
+                }}
+              >
+                <Icon name="phone" size={18} />
+                <span>PLAY IN PORTRAIT ANYWAY</span>
+              </button>
+              <button
+                className="btn btn-ghost btn-md"
+                onClick={() => {
+                  sfx.back();
+                  setGate(null);
+                }}
+              >
+                <span>BACK</span>
+              </button>
+            </div>
+            <div className="gate-note">Portrait play still works. It uses a wider vertical field of view and remembers this choice.</div>
+          </div>
+        </div>
+      )}
+
+      {gate === 'guide' && (
+        <div className="overlay gate-overlay">
+          <div className="gate-panel guide-panel">
+            <div className="eyebrow">QUICK BRIEFING · TOUCH CONTROLS</div>
+            <h2>Two thumbs, full control</h2>
+            <div className="guide-map">
+              <div className="guide-zone guide-zone-left">
+                <div className="guide-thumb">
+                  <Icon name="touch" size={22} />
+                </div>
+                <strong>LEFT THUMB</strong>
+                <span>Touch the left side. The joystick appears under your thumb. Drag to move.</span>
+              </div>
+              <div className="guide-zone guide-zone-right">
+                <div className="guide-thumb">
+                  <Icon name="ads" size={22} />
+                </div>
+                <strong>RIGHT THUMB</strong>
+                <span>Drag anywhere on the open screen to aim. Tap the buttons to shoot, aim, jump and more.</span>
+              </div>
+            </div>
+            <div className="guide-rows">
+              <div>
+                <span className="guide-chip">FIRE</span>
+                <span>Hold to shoot. Semi-auto guns fire once per tap.</span>
+              </div>
+              <div>
+                <span className="guide-chip">AIM</span>
+                <span>Tap to toggle the scope or aim down sights. Tap again to lower it.</span>
+              </div>
+              <div>
+                <span className="guide-chip">AUTO</span>
+                <span>Auto-shoot is off at start. Tap AUTO in play to switch it on or off.</span>
+              </div>
+              <div>
+                <span className="guide-chip">CROUCH</span>
+                <span>Tap to crouch or stand. Tap SLIDE while moving to slide under fire.</span>
+              </div>
+            </div>
+            <div className="gate-actions">
+              <button
+                className="btn btn-primary btn-lg"
+                onClick={() => {
+                  sfx.click();
+                  dismissGuide();
+                }}
+              >
+                <Icon name="play" size={18} />
+                <span>START TRAINING</span>
+              </button>
+              <button
+                className="btn btn-ghost btn-md"
+                onClick={() => {
+                  sfx.back();
+                  setGate(null);
+                }}
+              >
+                <span>BACK</span>
+              </button>
+            </div>
+            <div className="gate-note">You can move every button and change sizes in Settings → Touch controls.</div>
+          </div>
+        </div>
       )}
     </div>
   );
