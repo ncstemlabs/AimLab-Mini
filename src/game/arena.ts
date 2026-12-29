@@ -1,5 +1,15 @@
 import * as THREE from 'three';
-import { makeCrateTexture, makeFloorRoughnessTexture, makeFloorTexture, makeScreenTexture, makeShaftTexture } from './textures';
+import type { QualityLevel } from './types';
+import {
+  makeBlobShadowTexture,
+  makeCrateTexture,
+  makeFloorNormalTexture,
+  makeFloorRoughnessTexture,
+  makeFloorTexture,
+  makeGlareTexture,
+  makeScreenTexture,
+  makeShaftTexture,
+} from './textures';
 
 export const ARENA = {
   halfWidth: 25,
@@ -9,11 +19,21 @@ export const ARENA = {
   floorY: 0,
 };
 
+/** Ceiling fixture layout shared by the arena meshes, the glare sprites and the camera lens flare. */
+export const LIGHT_ROWS = 7;
+export const LIGHT_COLS = [-10.5, 0, 10.5];
+export const LIGHT_PANEL_Y = ARENA.height - 0.78;
+export const lightPanelZ = (i: number) => -42 + i * 8.5;
+/** Centre of the large rear screen (main light source for the lens flare). */
+export const LIGHT_SCREEN = { x: 0, y: 6.6, z: ARENA.backZ + 0.7 };
+
 export interface ArenaHandle {
   group: THREE.Group;
   update(dt: number, time: number): void;
   /** Toggle the real-time sun shadow map (high tier only). */
   setShadows(on: boolean): void;
+  /** Scale light glare sprites to the current graphics tier (low keeps the centre row only). */
+  setGlare(tier: QualityLevel): void;
 }
 
 function box(
@@ -50,6 +70,12 @@ export function buildArena(scene: THREE.Scene): ArenaHandle {
   floorMat.roughnessMap!.repeat.set(6.6, 7.6);
   floorMat.map!.anisotropy = 8;
   floorMat.roughnessMap!.anisotropy = 8;
+  // Height-based normal map: seams, rivets and grain catch the arena lights so the floor reads as real plates.
+  const floorNormal = makeFloorNormalTexture();
+  floorNormal.repeat.set(6.6, 7.6);
+  floorMat.normalMap = floorNormal;
+  floorMat.normalScale.set(0.55, 0.55);
+  floorMat.envMapIntensity = 1.08;
 
   const wallMat = new THREE.MeshStandardMaterial({ color: 0x223048, roughness: 0.86, metalness: 0.14 });
   const wallPanelA = new THREE.MeshStandardMaterial({ color: 0x2b3c56, roughness: 0.68, metalness: 0.28 });
@@ -156,7 +182,7 @@ export function buildArena(scene: THREE.Scene): ArenaHandle {
       map: shaftTex,
       color: 0x9ec4ff,
       transparent: true,
-      opacity: 0.13,
+      opacity: 0.065,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
@@ -165,7 +191,7 @@ export function buildArena(scene: THREE.Scene): ArenaHandle {
     const shafts = new THREE.Mesh(shaftGeo, shaftMat);
     shafts.renderOrder = 3;
     shafts.frustumCulled = false;
-    activeStrips.push({ mat: shaftMat, base: 0.13, phase: 1.2, speed: 0.25 });
+    activeStrips.push({ mat: shaftMat, base: 0.065, phase: 1.2, speed: 0.25 });
     group.add(shafts);
   }
 
@@ -276,6 +302,30 @@ export function buildArena(scene: THREE.Scene): ArenaHandle {
     group.add(box(2.6, 0.04, 0.9, strip(0x4d98ff, 0.5, 0.6, x), x, 0.82, ARENA.frontZ - 1.6));
   }
 
+  // ---------------- Grounding shadows ----------------
+  // Soft contact shadows under pillars, crates and consoles sit on every tier and make objects feel planted.
+  // One InstancedMesh keeps all of them at a single draw call on every tier, phones included.
+  const aoSpots: [number, number, number, number][] = [];
+  for (const z of pillarZ) {
+    for (const side of [-1, 1]) aoSpots.push([side * 22.7 + side * 0.2, z, 2.9, 2.9]);
+  }
+  for (const [x, z, , size] of crateDefs) aoSpots.push([x, z, size * 1.9, size * 1.9]);
+  for (const x of [-9, 9]) aoSpots.push([x, ARENA.frontZ - 1.6, 4.4, 2.7]);
+  const aoMat = new THREE.MeshBasicMaterial({ map: makeBlobShadowTexture(), transparent: true, opacity: 0.42, color: 0x000000, depthWrite: false, toneMapped: false });
+  const aoMesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), aoMat, aoSpots.length);
+  aoMesh.renderOrder = 1;
+  aoMesh.frustumCulled = false;
+  const aoDummy = new THREE.Object3D();
+  aoSpots.forEach(([x, z, sx, sz], i) => {
+    aoDummy.position.set(x, 0.004, z);
+    aoDummy.rotation.set(-Math.PI / 2, 0, 0);
+    aoDummy.scale.set(sx, sz, 1);
+    aoDummy.updateMatrix();
+    aoMesh.setMatrixAt(i, aoDummy.matrix);
+  });
+  aoMesh.instanceMatrix.needsUpdate = true;
+  group.add(aoMesh);
+
   // ---------------- Ceiling structure ----------------
   for (let i = 0; i < 8; i++) {
     const z = -43 + i * 8;
@@ -290,15 +340,43 @@ export function buildArena(scene: THREE.Scene): ArenaHandle {
       group.add(box(0.1, 0.1, 6.5, strip(0x8fbaff, 0.35, 0.4, i), side * 14.6, ARENA.height - 0.7, z));
     }
   }
-  // ceiling light panels
-  const lightPanelMat = new THREE.MeshBasicMaterial({ color: 0xbfd6ff, transparent: true, opacity: 0.85, toneMapped: false, depthWrite: false });
-  activeStrips.push({ mat: lightPanelMat, base: 0.85, phase: 0.5, speed: 0.3 });
-  for (let i = 0; i < 7; i++) {
-    const z = -42 + i * 8.5;
-    for (const x of [-10.5, 0, 10.5]) {
-      group.add(box(6.2, 0.07, 1.3, lightPanelMat, x, ARENA.height - 0.78, z));
+  // ---------------- Ceiling light panels + glare ----------------
+  // HDR colour: above 1.0 so the bloom pass on High really blooms the fixtures. Without bloom it clips to white.
+  const lightPanelMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.28, 1.5, 1.86), transparent: true, opacity: 0.92, toneMapped: false, depthWrite: false });
+  activeStrips.push({ mat: lightPanelMat, base: 0.92, phase: 0.5, speed: 0.3 });
+
+  // Additive glare sprites (halos, anamorphic streaks, screen glow) fake camera glare on every tier and feed the bloom pass on High.
+  const glareTex = makeGlareTexture();
+  const makeGlareMat = (color: number, opacity: number) =>
+    new THREE.SpriteMaterial({ map: glareTex, color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, fog: false });
+  const glareBase = { halo: 0.34, streak: 0.24, screen: 0.2, warm: 0.15 };
+  const haloMat = makeGlareMat(0xd6e6ff, glareBase.halo);
+  const streakMat = makeGlareMat(0x9cc4ff, glareBase.streak);
+  const screenGlareMat = makeGlareMat(0x7fb2ff, glareBase.screen);
+  const warmGlareMat = makeGlareMat(0xffab6a, glareBase.warm);
+  const glares: { sprite: THREE.Sprite; minTier: number }[] = [];
+  const addGlare = (mat: THREE.SpriteMaterial, minTier: number, x: number, y: number, z: number, sx: number, sy: number) => {
+    const sprite = new THREE.Sprite(mat);
+    sprite.position.set(x, y, z);
+    sprite.scale.set(sx, sy, 1);
+    sprite.renderOrder = 5;
+    group.add(sprite);
+    glares.push({ sprite, minTier });
+  };
+  let glareMul = 1;
+  for (let i = 0; i < LIGHT_ROWS; i++) {
+    const z = lightPanelZ(i);
+    for (const x of LIGHT_COLS) {
+      group.add(box(6.2, 0.07, 1.3, lightPanelMat, x, LIGHT_PANEL_Y, z));
+      // The centre row is always on; the side columns and streaks arrive from Medium up.
+      const center = x === 0;
+      addGlare(haloMat, center ? 0 : 1, x, LIGHT_PANEL_Y - 0.14, z, center ? 7.6 : 6.2, center ? 4.8 : 4.0);
     }
+    if (i === 1 || i === 3 || i === 5) addGlare(streakMat, 1, 0, LIGHT_PANEL_Y - 0.24, z, 18, 1.1);
   }
+  // Glare from the big rear screen and its warm centre accent.
+  addGlare(screenGlareMat, 0, LIGHT_SCREEN.x, LIGHT_SCREEN.y, LIGHT_SCREEN.z, 27, 11);
+  addGlare(warmGlareMat, 1, 0, 6.2, ARENA.backZ + 0.6, 9.5, 5.5);
 
   // ---------------- Lights ----------------
   const hemi = new THREE.HemisphereLight(0xa9c6f2, 0x1a2230, 1.2);
@@ -388,6 +466,11 @@ export function buildArena(scene: THREE.Scene): ArenaHandle {
     for (const s of activeStrips) {
       s.mat.opacity = s.base + Math.sin(time * s.speed + s.phase) * s.base * 0.18;
     }
+    // Glare breathes gently like practical lamps; the multipliers come from setGlare().
+    haloMat.opacity = glareBase.halo * glareMul * (0.9 + 0.1 * Math.sin(time * 0.85));
+    streakMat.opacity = glareBase.streak * glareMul * (0.85 + 0.15 * Math.sin(time * 0.6 + 1.4));
+    screenGlareMat.opacity = glareBase.screen * glareMul * (0.86 + 0.14 * Math.sin(time * 0.5 + 0.6));
+    warmGlareMat.opacity = glareBase.warm * glareMul * (0.8 + 0.2 * Math.sin(time * 1.1));
     ringMat.opacity = 0.72 + Math.sin(time * 1.4) * 0.14;
     const arr = dustGeo.attributes.position.array as Float32Array;
     for (let i = 0; i < dustCount; i++) {
@@ -402,6 +485,11 @@ export function buildArena(scene: THREE.Scene): ArenaHandle {
     update,
     setShadows(on: boolean) {
       if (sun.castShadow !== on) sun.castShadow = on;
+    },
+    setGlare(tier: QualityLevel) {
+      const idx = tier === 'low' ? 0 : tier === 'medium' ? 1 : 2;
+      for (const g of glares) g.sprite.visible = idx >= g.minTier;
+      glareMul = idx === 0 ? 0.78 : 1;
     },
   };
 }

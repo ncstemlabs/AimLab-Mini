@@ -475,7 +475,7 @@ export function SettingsScreen({
               { value: 'medium', label: 'MEDIUM' },
               { value: 'high', label: 'HIGH' },
             ]}
-            hint={`Auto picks ${quality.toUpperCase()} on this ${deviceLabel(device).toLowerCase()}. Low caps render resolution, cuts particles, turns off extra lights and skips shot smoke; medium adds more particles, the camera light and powder smoke; high adds soft sun shadows and HDR bloom glow. Every tier gets environment reflections, contact shadows, light shafts, brass casings and scorch decals.`}
+            hint={`Auto picks ${quality.toUpperCase()} on this ${deviceLabel(device).toLowerCase()}. Low caps render resolution, cuts particles, turns off extra lights and skips shot smoke; medium adds more particles, the camera light, powder smoke, side light glare and anamorphic streaks; high adds soft sun shadows and HDR bloom that makes ceiling panels and white cores really glow. Every tier gets environment reflections, a floor normal map, camera lens flare, haze, contact shadows, light shafts, brass casings and scorch decals.`}
           />
           <Toggle label="Show FPS" description="Shows frame rate and the current quality tier under the mode card during play and in the pause menu." checked={s.showFps} onChange={(v) => setSettings({ showFps: v })} />
           <div className="settings-note">

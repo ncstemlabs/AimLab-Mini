@@ -483,7 +483,8 @@ export class GameEngine {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x0a1220);
-    this.scene.fog = new THREE.Fog(0x0a1220, 58, 140);
+    // Light haze: far walls and fixtures lose a little contrast so the hall reads as deep, real space.
+    this.scene.fog = new THREE.Fog(0x14243c, 30, 126);
 
     this.camera = new THREE.PerspectiveCamera(settings.fov, window.innerWidth / window.innerHeight, 0.02, 170);
     this.camera.rotation.order = 'YXZ';
@@ -507,10 +508,10 @@ export class GameEngine {
 
     this.arena = buildArena(this.scene);
     this.fx = new WorldFX(this.scene);
-    this.setupPost();
-    this.applyQuality();
     this.hudFx = new HudFX(fxContainer);
     this.hudFx.applySettings(settings);
+    this.setupPost();
+    this.applyQuality();
 
     this.weaponRoot = new THREE.Group();
     this.camera.add(this.weaponRoot);
@@ -566,7 +567,9 @@ export class GameEngine {
       const rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: 4 });
       const composer = new EffectComposer(this.renderer, rt);
       composer.addPass(new RenderPass(this.scene, this.camera));
-      const bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.24, 0.42, 0.72);
+      // Strength 0.22, radius 0.42, threshold 0.7: the HDR ceiling panels, white cores, tracers and
+      // muzzle flashes glow; ordinary lit walls and the floor stay below the threshold.
+      const bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.22, 0.42, 0.7);
       composer.addPass(bloom);
       composer.addPass(new OutputPass());
       this.composer = composer;
@@ -632,6 +635,9 @@ export class GameEngine {
       this.shadowsOn = wantShadows;
       this.arena.setShadows(wantShadows);
     }
+    // Glare sprites and lens-flare lights: centre row and screen on every tier; side columns, streaks and warm accents from medium up.
+    this.arena.setGlare(tier);
+    this.hudFx.setLensTier(tier);
     this.usePost = tier === 'high' && !!this.composer;
   }
 
@@ -908,6 +914,7 @@ export class GameEngine {
       autoStep: this.autoStep,
       postFx: this.usePost,
       shadows: this.shadowsOn,
+      lens: +this.hudFx.lensStrength.toFixed(3),
       fov: this.camera.fov,
       crouching: this.crouchHeld || this.crouchToggled,
       sliding: this.slideT > 0,
@@ -1512,6 +1519,7 @@ export class GameEngine {
       this.applyStaticView();
       this.updateWeaponPose(0);
       this.renderFrame(dt);
+      this.hudFx.updateLens(this.camera, dt, !this.scopeActive());
       return;
     }
 
@@ -1526,6 +1534,7 @@ export class GameEngine {
       this.fx.update(dt, this.camera);
       this.emitHud(false);
       this.renderFrame(dt);
+      this.hudFx.updateLens(this.camera, dt, !this.scopeActive());
       return;
     }
 
@@ -1550,6 +1559,8 @@ export class GameEngine {
     this.fx.update(dt, this.camera);
     this.emitHud(false);
     this.renderFrame(dt);
+    // Lens flare reads fresh camera matrices after the render; hidden while scoped so the sight stays clean.
+    this.hudFx.updateLens(this.camera, dt, !this.scopeActive());
 
     if (this.config && this.elapsed >= this.config.duration - 1e-4) {
       this.finishSession(true);

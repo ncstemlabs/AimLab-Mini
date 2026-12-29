@@ -133,6 +133,157 @@ export function makeFloorRoughnessTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+/** Normal map for the floor: plate seams, rivets and brushed grain give real relief under the arena lights. */
+export function makeFloorNormalTexture(): THREE.CanvasTexture {
+  const S = 512;
+  const [h, hctx] = makeCanvas(S, S);
+  // Height field drawn in greys: 128 = flat, darker = groove, lighter = raised.
+  hctx.fillStyle = 'rgb(128,128,128)';
+  hctx.fillRect(0, 0, S, S);
+
+  // 10 x 10 plates, matching the one-metre cells of the colour map.
+  const cells = 10;
+  const cell = S / cells;
+  for (let x = 0; x < cells; x++) {
+    for (let y = 0; y < cells; y++) {
+      const v = 128 + Math.floor((Math.random() - 0.5) * 10);
+      hctx.fillStyle = `rgb(${v},${v},${v})`;
+      hctx.fillRect(x * cell, y * cell, cell, cell);
+    }
+  }
+
+  // brushed grain streaks
+  for (let i = 0; i < 520; i++) {
+    const x = Math.random() * S;
+    const y = Math.random() * S;
+    const len = 6 + Math.random() * 34;
+    const a = Math.random() * Math.PI;
+    hctx.strokeStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.045)' : 'rgba(0,0,0,0.05)';
+    hctx.lineWidth = 0.7 + Math.random();
+    hctx.beginPath();
+    hctx.moveTo(x, y);
+    hctx.lineTo(x + Math.cos(a) * len, y + Math.sin(a) * len);
+    hctx.stroke();
+  }
+
+  // grooves on the plate seams
+  hctx.strokeStyle = 'rgb(36,36,36)';
+  for (let i = 0; i <= cells; i++) {
+    const p = Math.round(i * cell) + 0.5;
+    hctx.lineWidth = i === 0 || i === cells ? 4 : 2.2;
+    hctx.beginPath();
+    hctx.moveTo(p, 0);
+    hctx.lineTo(p, S);
+    hctx.stroke();
+    hctx.beginPath();
+    hctx.moveTo(0, p);
+    hctx.lineTo(S, p);
+    hctx.stroke();
+  }
+
+  // rivets at plate corners
+  hctx.fillStyle = 'rgb(196,196,196)';
+  for (let x = 0; x <= cells; x++) {
+    for (let y = 0; y <= cells; y++) {
+      hctx.beginPath();
+      hctx.arc(x * cell, y * cell, 2.2, 0, Math.PI * 2);
+      hctx.fill();
+    }
+  }
+
+  // Sobel height -> tangent-space normal map
+  const src = hctx.getImageData(0, 0, S, S).data;
+  const [out, octx] = makeCanvas(S, S);
+  const img = octx.createImageData(S, S);
+  const at = (x: number, y: number) => src[(((y + S) % S) * S + ((x + S) % S)) * 4] / 255;
+  const strength = 3.2;
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const tl = at(x - 1, y - 1);
+      const t = at(x, y - 1);
+      const tr = at(x + 1, y - 1);
+      const l = at(x - 1, y);
+      const r = at(x + 1, y);
+      const bl = at(x - 1, y + 1);
+      const b = at(x, y + 1);
+      const br = at(x + 1, y + 1);
+      const dx = (tr + 2 * r + br - (tl + 2 * l + bl)) * 0.25;
+      const dy = (bl + 2 * b + br - (tl + 2 * t + tr)) * 0.25;
+      let nx = -dx * strength;
+      let ny = dy * strength;
+      let nz = 1;
+      const len = Math.hypot(nx, ny, nz);
+      nx /= len;
+      ny /= len;
+      nz /= len;
+      const i = (y * S + x) * 4;
+      img.data[i] = (nx * 0.5 + 0.5) * 255;
+      img.data[i + 1] = (ny * 0.5 + 0.5) * 255;
+      img.data[i + 2] = (nz * 0.5 + 0.5) * 255;
+      img.data[i + 3] = 255;
+    }
+  }
+  octx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(out);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 8;
+  tex.colorSpace = THREE.NoColorSpace;
+  return tex;
+}
+
+/** Soft glare sprite: bright core, faint halo ring and an anamorphic streak. Used for light halos and the lens flare. */
+export function makeGlareTexture(): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(256, 256);
+  const cx = 128;
+  const cy = 128;
+  ctx.clearRect(0, 0, 256, 256);
+
+  // round bloom core
+  let g = ctx.createRadialGradient(cx, cy, 0, cx, cy, 122);
+  g.addColorStop(0, 'rgba(255,255,255,1)');
+  g.addColorStop(0.12, 'rgba(255,255,255,0.78)');
+  g.addColorStop(0.32, 'rgba(255,255,255,0.3)');
+  g.addColorStop(0.62, 'rgba(255,255,255,0.08)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 256, 256);
+
+  // faint halo ring
+  ctx.strokeStyle = 'rgba(255,255,255,0.11)';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 76, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // horizontal anamorphic streak (soft wide ellipse drawn with a scaled radial gradient)
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(1, 0.085);
+  g = ctx.createRadialGradient(0, 0, 0, 0, 0, 122);
+  g.addColorStop(0, 'rgba(255,255,255,0.9)');
+  g.addColorStop(0.45, 'rgba(255,255,255,0.32)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(-128, -128, 256, 256);
+  ctx.restore();
+
+  // shorter vertical spike
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(0.07, 0.62);
+  g = ctx.createRadialGradient(0, 0, 0, 0, 0, 122);
+  g.addColorStop(0, 'rgba(255,255,255,0.55)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(-128, -128, 256, 256);
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 /** Vertical light-shaft texture: bright at the fixture, fading toward the floor and at both sides. */
 export function makeShaftTexture(): THREE.CanvasTexture {
   const [c, ctx] = makeCanvas(64, 256);

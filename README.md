@@ -91,11 +91,11 @@ Each weapon has its own fire rate, recoil curve, spread and bloom, reload time, 
 
 **Graphics quality** (Auto / Low / Medium / High) controls render resolution, particle counts, the muzzle point light, the camera fill light, real-time shadows and HDR bloom:
 
-- **Low** — caps the render pixel ratio at 1, cuts particles to 40%, disables the extra point lights and skips shot smoke. Default on phones.
-- **Medium** — pixel ratio up to 1.3, 72% particles and powder smoke after shots. Default on tablets.
-- **High** — pixel ratio up to 1.6, full effects, a soft sun shadow map (PCF soft shadows) and an HDR bloom pass that makes light strips, target cores, tracers and muzzle flashes glow. Default on desktop.
+- **Low** — caps the render pixel ratio at 1, cuts particles to 40%, disables the extra point lights and skips shot smoke. Default on phones. Light halos on the centre ceiling row and the rear screen stay on.
+- **Medium** — pixel ratio up to 1.3, 72% particles, powder smoke after shots, and the full set of light halos, side-column glare, anamorphic streaks and the warm rear accent. Default on tablets.
+- **High** — pixel ratio up to 1.6, full effects, a soft sun shadow map (PCF soft shadows) and an HDR bloom pass that makes the ceiling panels, target cores, tracers and muzzle flashes glow. Default on desktop.
 
-Every tier gets procedural environment-map reflections (image-based lighting on metal and the polished floor), volumetric light shafts under the ceiling panels, soft contact shadows under targets and bots, ejected brass casings that bounce on the floor and scorch decals where missed shots hit walls or the floor. Rendering pauses automatically when the tab is hidden, the session pauses when focus is lost, and the auto quality governor steps down (high → medium → low) if frames stay slow.
+Every tier gets procedural environment-map reflections (image-based lighting on metal and the polished floor), a height-based floor normal map (plate seams, rivets and brushed grain catch the lights), light atmospheric haze, a camera lens flare (soft core, anamorphic streak, halo ring and mirrored ghosts that follow the bright ceiling panels and rear screen, and fade out while scoped), baked contact shadows under pillars, crates and consoles, volumetric light shafts under the ceiling panels, soft contact shadows under targets and bots, ejected brass casings that bounce on the floor and scorch decals where missed shots hit walls or the floor. Rendering pauses automatically when the tab is hidden, the session pauses when focus is lost, and the auto quality governor steps down (high → medium → low) if frames stay slow.
 
 ## Progression
 
