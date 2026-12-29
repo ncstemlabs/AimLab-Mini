@@ -13,6 +13,10 @@ export function PauseMenu({
   onQuit,
   sensitivity,
   onSensitivity,
+  fov,
+  onFov,
+  volume,
+  onVolume,
   touch = false,
 }: {
   hud: HudState | null;
@@ -23,6 +27,10 @@ export function PauseMenu({
   onQuit: () => void;
   sensitivity: number;
   onSensitivity: (v: number) => void;
+  fov: number;
+  onFov: (v: number) => void;
+  volume: number;
+  onVolume: (v: number) => void;
   touch?: boolean;
 }) {
   // Browsers briefly block pointer re-lock right after ESC. Hold Resume for a beat (touch needs no lock).
@@ -87,6 +95,24 @@ export function PauseMenu({
             onChange={onSensitivity}
             format={(v) => v.toFixed(2)}
             hint="Adjust live, then jump straight back in."
+          />
+          <Slider
+            label="Field of view"
+            value={fov}
+            min={60}
+            max={110}
+            step={1}
+            onChange={(v) => onFov(Math.round(v))}
+            format={(v) => `${Math.round(v)}°`}
+          />
+          <Slider
+            label="Master volume"
+            value={volume}
+            min={0}
+            max={1}
+            step={0.01}
+            onChange={onVolume}
+            format={(v) => `${Math.round(v * 100)}%`}
           />
         </div>
 

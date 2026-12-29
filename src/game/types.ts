@@ -88,6 +88,8 @@ export interface CrosshairSettings {
   thickness: number;
   gap: number;
   dot: boolean;
+  /** Dark outline behind the crosshair so it stays readable on bright walls. */
+  outline: boolean;
 }
 
 export interface Settings {
@@ -118,6 +120,8 @@ export interface Settings {
   graphicsQuality: GraphicsQuality;
   vibration: boolean;
   showFps: boolean;
+  /** Go straight from the start action to live play with no 3-2-1 countdown. */
+  skipCountdown: boolean;
   keybinds: Keybinds;
 }
 

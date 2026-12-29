@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { makeRingTexture } from './textures';
+import { makeGlowTexture, makeRingTexture, makeScorchTexture } from './textures';
 
 interface Particle {
   active: boolean;
@@ -30,9 +30,40 @@ interface TracerFx {
   active: boolean;
 }
 
-const Y_AXIS = new THREE.Vector3(0, 1, 0);
+interface CasingFx {
+  active: boolean;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  rot: THREE.Euler;
+  spin: THREE.Vector3;
+  life: number;
+  floorHits: number;
+}
 
-/** Pooled, allocation-free world effects: particles, shockwave rings, tracers, muzzle light. */
+interface SmokeFx {
+  sprite: THREE.Sprite;
+  mat: THREE.SpriteMaterial;
+  vel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+  startScale: number;
+  grow: number;
+  baseOpacity: number;
+  active: boolean;
+}
+
+interface DecalFx {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  life: number;
+  maxLife: number;
+  active: boolean;
+}
+
+const Y_AXIS = new THREE.Vector3(0, 1, 0);
+const Z_AXIS = new THREE.Vector3(0, 0, 1);
+
+/** Pooled, allocation-free world effects: particles, shockwave rings, tracers, casings, smoke, decals, muzzle light. */
 export class WorldFX {
   private scene: THREE.Scene;
   private particleMesh: THREE.InstancedMesh;
@@ -42,6 +73,22 @@ export class WorldFX {
 
   private rings: RingFx[] = [];
   private tracers: TracerFx[] = [];
+
+  // Spent brass casings: small physical cylinders that eject, bounce on the floor and fade.
+  private casingMesh: THREE.InstancedMesh;
+  private casings: CasingFx[] = [];
+  private cCursor = 0;
+  private readonly C_COUNT = 40;
+
+  // Soft smoke puffs after shots.
+  private smokes: SmokeFx[] = [];
+  private sCursor = 0;
+  private readonly S_COUNT = 14;
+
+  // Scorch decals on walls and floor from missed shots.
+  private decals: DecalFx[] = [];
+  private dCursor = 0;
+  private readonly D_COUNT = 22;
 
   private light: THREE.PointLight;
   private lightLife = 0;
@@ -92,6 +139,69 @@ export class WorldFX {
     this.particleMesh.instanceMatrix.needsUpdate = true;
     if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
 
+    // ---- brass casings ----
+    const casingGeo = new THREE.CylinderGeometry(0.0072, 0.0078, 0.03, 7);
+    const casingMat = new THREE.MeshStandardMaterial({
+      color: 0xdaa64d,
+      metalness: 0.92,
+      roughness: 0.3,
+      emissive: 0x3a2608,
+      emissiveIntensity: 0.35,
+      envMapIntensity: 1.3,
+    });
+    this.casingMesh = new THREE.InstancedMesh(casingGeo, casingMat, this.C_COUNT);
+    this.casingMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.casingMesh.frustumCulled = false;
+    this.casingMesh.renderOrder = 12;
+    for (let i = 0; i < this.C_COUNT; i++) {
+      this.casings.push({ active: false, pos: new THREE.Vector3(), vel: new THREE.Vector3(), rot: new THREE.Euler(), spin: new THREE.Vector3(), life: 0, floorHits: 0 });
+      this.dummy.position.set(0, -999, 0);
+      this.dummy.rotation.set(0, 0, 0);
+      this.dummy.scale.setScalar(0);
+      this.dummy.updateMatrix();
+      this.casingMesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    this.casingMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.casingMesh);
+
+    // ---- smoke puffs ----
+    const smokeTex = makeGlowTexture();
+    for (let i = 0; i < this.S_COUNT; i++) {
+      const sm = new THREE.SpriteMaterial({
+        map: smokeTex,
+        color: 0xa9b6c9,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const sprite = new THREE.Sprite(sm);
+      sprite.visible = false;
+      sprite.renderOrder = 13;
+      this.scene.add(sprite);
+      this.smokes.push({ sprite, mat: sm, vel: new THREE.Vector3(), life: 0, maxLife: 0.6, startScale: 0.06, grow: 0.32, baseOpacity: 0.2, active: false });
+    }
+
+    // ---- impact decals ----
+    const scorchTex = makeScorchTexture();
+    const decalGeo = new THREE.PlaneGeometry(1, 1);
+    for (let i = 0; i < this.D_COUNT; i++) {
+      const dm = new THREE.MeshBasicMaterial({
+        map: scorchTex,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
+      });
+      const mesh = new THREE.Mesh(decalGeo, dm);
+      mesh.visible = false;
+      mesh.renderOrder = 2;
+      this.scene.add(mesh);
+      this.decals.push({ mesh, mat: dm, life: 0, maxLife: 14, active: false });
+    }
+
     this.ringTex = makeRingTexture();
     const ringGeo = new THREE.PlaneGeometry(1, 1);
     for (let i = 0; i < 12; i++) {
@@ -133,7 +243,7 @@ export class WorldFX {
     this.scene.add(this.light);
   }
 
-  /** Graphics quality: scales particle counts and drops the muzzle point light on low. */
+  /** Graphics quality: scales particle counts and drops the muzzle point light and smoke on low. */
   setQuality(q: 'low' | 'medium' | 'high'): void {
     this.fxBudget = q === 'low' ? 0.4 : q === 'medium' ? 0.72 : 1;
     this.lightEnabled = q !== 'low';
@@ -219,6 +329,52 @@ export class WorldFX {
     slot.mesh.visible = true;
   }
 
+  /** Ejected brass casing with simple gravity, tumble and floor bounces. */
+  spawnCasing(pos: THREE.Vector3, vel: THREE.Vector3): void {
+    const idx = this.cCursor;
+    this.cCursor = (this.cCursor + 1) % this.C_COUNT;
+    const c = this.casings[idx];
+    c.active = true;
+    c.pos.copy(pos);
+    c.vel.copy(vel);
+    c.rot.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+    c.spin.set((Math.random() - 0.5) * 26, (Math.random() - 0.5) * 22, (Math.random() - 0.5) * 26);
+    c.life = 2.2 + Math.random() * 0.5;
+    c.floorHits = 0;
+  }
+
+  /** Soft powder smoke puff that expands and rises. */
+  spawnSmoke(pos: THREE.Vector3, dir: THREE.Vector3, strength = 1): void {
+    if (this.fxBudget < 0.5) return;
+    const s = this.smokes[this.sCursor];
+    this.sCursor = (this.sCursor + 1) % this.S_COUNT;
+    s.active = true;
+    s.life = 0.5 + Math.random() * 0.28;
+    s.maxLife = s.life;
+    s.startScale = 0.07 * strength;
+    s.grow = (0.34 + Math.random() * 0.14) * strength;
+    s.baseOpacity = 0.2 * strength;
+    s.sprite.visible = true;
+    s.sprite.position.copy(pos).addScaledVector(dir, 0.08);
+    s.vel.set(dir.x * 0.5 + (Math.random() - 0.5) * 0.25, 0.28 + Math.random() * 0.25, dir.z * 0.5 + (Math.random() - 0.5) * 0.25);
+    s.sprite.scale.setScalar(s.startScale);
+    s.mat.opacity = 0;
+  }
+
+  /** Dark scorch mark left where a shot lands on a wall or the floor. */
+  spawnDecal(pos: THREE.Vector3, normal: THREE.Vector3, size: number): void {
+    const d = this.decals[this.dCursor];
+    this.dCursor = (this.dCursor + 1) % this.D_COUNT;
+    d.active = true;
+    d.life = d.maxLife;
+    d.mesh.visible = true;
+    d.mesh.position.copy(pos).addScaledVector(normal, 0.02);
+    d.mesh.quaternion.setFromUnitVectors(Z_AXIS, normal);
+    d.mesh.rotateZ(Math.random() * Math.PI * 2);
+    d.mesh.scale.setScalar(size * (0.85 + Math.random() * 0.3));
+    d.mat.opacity = 0.92;
+  }
+
   flashLight(pos: THREE.Vector3, color: number, intensity: number, life: number): void {
     if (!this.lightEnabled) return;
     this.light.position.copy(pos);
@@ -259,6 +415,82 @@ export class WorldFX {
       this.particleMesh.setMatrixAt(i, this.dummy.matrix);
     }
     if (anyChanged) this.particleMesh.instanceMatrix.needsUpdate = true;
+
+    // brass casings
+    let casChanged = false;
+    for (let i = 0; i < this.C_COUNT; i++) {
+      const c = this.casings[i];
+      if (!c.active) continue;
+      casChanged = true;
+      c.life -= dt;
+      if (c.life <= 0) {
+        c.active = false;
+        this.dummy.position.set(0, -999, 0);
+        this.dummy.rotation.set(0, 0, 0);
+        this.dummy.scale.setScalar(0);
+        this.dummy.updateMatrix();
+        this.casingMesh.setMatrixAt(i, this.dummy.matrix);
+        continue;
+      }
+      c.vel.y -= 13 * dt;
+      c.pos.addScaledVector(c.vel, dt);
+      if (c.pos.y < 0.022) {
+        c.pos.y = 0.022;
+        if (c.vel.y < -0.4 && c.floorHits < 2) {
+          c.vel.y *= -0.36;
+          c.vel.x *= 0.55;
+          c.vel.z *= 0.55;
+          c.spin.multiplyScalar(0.5);
+          c.floorHits += 1;
+        } else {
+          c.vel.set(0, 0, 0);
+          c.spin.set(0, 0, 0);
+          // settle flat on the floor
+          c.rot.x = Math.PI / 2;
+        }
+      }
+      c.rot.x += c.spin.x * dt;
+      c.rot.y += c.spin.y * dt;
+      c.rot.z += c.spin.z * dt;
+      const sc = Math.min(1, c.life / 0.3);
+      this.dummy.position.copy(c.pos);
+      this.dummy.rotation.copy(c.rot);
+      this.dummy.scale.setScalar(sc);
+      this.dummy.updateMatrix();
+      this.casingMesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    if (casChanged) this.casingMesh.instanceMatrix.needsUpdate = true;
+
+    // smoke
+    for (const s of this.smokes) {
+      if (!s.active) continue;
+      s.life -= dt;
+      if (s.life <= 0) {
+        s.active = false;
+        s.sprite.visible = false;
+        continue;
+      }
+      const t = 1 - s.life / s.maxLife;
+      const damp = Math.exp(-2.2 * dt);
+      s.vel.x *= damp;
+      s.vel.z *= damp;
+      s.sprite.position.addScaledVector(s.vel, dt);
+      s.sprite.scale.setScalar(s.startScale + s.grow * t);
+      const fadeIn = Math.min(1, t / 0.12);
+      s.mat.opacity = s.baseOpacity * fadeIn * Math.pow(1 - t, 1.4);
+    }
+
+    // decals
+    for (const d of this.decals) {
+      if (!d.active) continue;
+      d.life -= dt;
+      if (d.life <= 0) {
+        d.active = false;
+        d.mesh.visible = false;
+        continue;
+      }
+      if (d.life < 1.6) d.mat.opacity = 0.92 * (d.life / 1.6);
+    }
 
     for (const r of this.rings) {
       if (!r.active) continue;
@@ -305,6 +537,23 @@ export class WorldFX {
       this.particleMesh.setMatrixAt(i, this.dummy.matrix);
     }
     this.particleMesh.instanceMatrix.needsUpdate = true;
+    for (let i = 0; i < this.C_COUNT; i++) {
+      this.casings[i].active = false;
+      this.dummy.position.set(0, -999, 0);
+      this.dummy.rotation.set(0, 0, 0);
+      this.dummy.scale.setScalar(0);
+      this.dummy.updateMatrix();
+      this.casingMesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    this.casingMesh.instanceMatrix.needsUpdate = true;
+    for (const s of this.smokes) {
+      s.active = false;
+      s.sprite.visible = false;
+    }
+    for (const d of this.decals) {
+      d.active = false;
+      d.mesh.visible = false;
+    }
     for (const r of this.rings) {
       r.active = false;
       r.mesh.visible = false;

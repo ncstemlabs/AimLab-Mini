@@ -47,11 +47,233 @@ export function makeFloorTexture(): THREE.CanvasTexture {
     }
   }
 
+  // worn scuffs and polishing streaks break up the flat colour
+  ctx.strokeStyle = 'rgba(190,215,255,0.07)';
+  ctx.lineWidth = 1.5;
+  for (let i = 0; i < 90; i++) {
+    const x = Math.random() * 1024;
+    const y = Math.random() * 1024;
+    const len = 20 + Math.random() * 90;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + len, y + (Math.random() - 0.5) * 8);
+    ctx.stroke();
+  }
+
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.anisotropy = 8;
   tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Matching roughness map for the floor: polished plates, rougher seams, smudges and scratches. */
+export function makeFloorRoughnessTexture(): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(512, 512);
+  ctx.fillStyle = '#7a7a7a';
+  ctx.fillRect(0, 0, 512, 512);
+
+  // plates of 64 px (2x2 per metre cell) with slightly different polish
+  for (let x = 0; x < 8; x++) {
+    for (let y = 0; y < 8; y++) {
+      const v = 82 + Math.floor(Math.random() * 62);
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
+      ctx.fillRect(x * 64, y * 64, 64, 64);
+    }
+  }
+
+  // soft polishing swirls
+  for (let i = 0; i < 46; i++) {
+    const x = Math.random() * 512;
+    const y = Math.random() * 512;
+    const r = 20 + Math.random() * 54;
+    const grd = ctx.createRadialGradient(x, y, 0, x, y, r);
+    const dark = Math.random() > 0.5;
+    grd.addColorStop(0, dark ? 'rgba(40,40,40,0.38)' : 'rgba(205,205,205,0.3)');
+    grd.addColorStop(1, 'rgba(128,128,128,0)');
+    ctx.fillStyle = grd;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+
+  // scratches
+  ctx.strokeStyle = 'rgba(215,215,215,0.35)';
+  for (let i = 0; i < 110; i++) {
+    const x = Math.random() * 512;
+    const y = Math.random() * 512;
+    const a = Math.random() * Math.PI;
+    const len = 6 + Math.random() * 30;
+    ctx.lineWidth = Math.random() > 0.7 ? 1.6 : 0.8;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + Math.cos(a) * len, y + Math.sin(a) * len);
+    ctx.stroke();
+  }
+
+  // seams between one-metre cells are rougher (darker = glossier, so paint them bright)
+  ctx.strokeStyle = 'rgba(225,225,225,0.85)';
+  for (let i = 0; i <= 10; i++) {
+    const p = i * 51.2;
+    ctx.lineWidth = i === 0 || i === 10 ? 3 : 1.6;
+    ctx.beginPath();
+    ctx.moveTo(p, 0);
+    ctx.lineTo(p, 512);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, p);
+    ctx.lineTo(512, p);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  tex.colorSpace = THREE.NoColorSpace;
+  return tex;
+}
+
+/** Vertical light-shaft texture: bright at the fixture, fading toward the floor and at both sides. */
+export function makeShaftTexture(): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(64, 256);
+  ctx.clearRect(0, 0, 64, 256);
+  const v = ctx.createLinearGradient(0, 0, 0, 256);
+  v.addColorStop(0, 'rgba(255,255,255,0.95)');
+  v.addColorStop(0.18, 'rgba(255,255,255,0.6)');
+  v.addColorStop(0.6, 'rgba(255,255,255,0.22)');
+  v.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = v;
+  ctx.fillRect(0, 0, 64, 256);
+  // fade both sides so the shafts have no hard edges
+  ctx.globalCompositeOperation = 'destination-in';
+  const h = ctx.createLinearGradient(0, 0, 64, 0);
+  h.addColorStop(0, 'rgba(0,0,0,0)');
+  h.addColorStop(0.5, 'rgba(0,0,0,1)');
+  h.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = h;
+  ctx.fillRect(0, 0, 64, 256);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Dark bullet-impact scorch mark. */
+export function makeScorchTexture(): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(128, 128);
+  ctx.clearRect(0, 0, 128, 128);
+  const cx = 64;
+  const cy = 64;
+  const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, 56);
+  g.addColorStop(0, 'rgba(6,7,10,0.95)');
+  g.addColorStop(0.22, 'rgba(10,12,16,0.86)');
+  g.addColorStop(0.5, 'rgba(16,18,24,0.42)');
+  g.addColorStop(1, 'rgba(16,18,24,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 58, 0, Math.PI * 2);
+  ctx.fill();
+  // radial soot streaks
+  ctx.strokeStyle = 'rgba(8,9,12,0.55)';
+  for (let i = 0; i < 14; i++) {
+    const a = (i / 14) * Math.PI * 2 + Math.random() * 0.3;
+    const len = 24 + Math.random() * 26;
+    ctx.lineWidth = 1.5 + Math.random() * 2.5;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * 6, cy + Math.sin(a) * 6);
+    ctx.lineTo(cx + Math.cos(a) * len, cy + Math.sin(a) * len);
+    ctx.stroke();
+  }
+  // tiny hot core
+  const hot = ctx.createRadialGradient(cx, cy, 0, cx, cy, 10);
+  hot.addColorStop(0, 'rgba(255,190,120,0.55)');
+  hot.addColorStop(1, 'rgba(255,140,70,0)');
+  ctx.fillStyle = hot;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 10, 0, Math.PI * 2);
+  ctx.fill();
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Soft dark blob used as a cheap contact shadow under floating targets and bots. */
+export function makeBlobShadowTexture(): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(128, 128);
+  const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+  g.addColorStop(0, 'rgba(0,0,0,0.85)');
+  g.addColorStop(0.45, 'rgba(0,0,0,0.5)');
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(c);
+  return tex;
+}
+
+/** Stencilled metal crate skin for arena props. */
+export function makeCrateTexture(): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(256, 256);
+  ctx.fillStyle = '#2b3648';
+  ctx.fillRect(0, 0, 256, 256);
+  // panel seams
+  ctx.strokeStyle = 'rgba(10,14,20,0.75)';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(10, 10, 236, 236);
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, 128);
+  ctx.lineTo(256, 128);
+  ctx.stroke();
+  // subtle highlights
+  const g = ctx.createLinearGradient(0, 0, 256, 256);
+  g.addColorStop(0, 'rgba(140,180,240,0.16)');
+  g.addColorStop(0.5, 'rgba(255,255,255,0)');
+  g.addColorStop(1, 'rgba(0,0,0,0.22)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 256, 256);
+  // rivets
+  ctx.fillStyle = 'rgba(160,185,225,0.5)';
+  for (const x of [22, 234]) for (const y of [22, 110, 146, 234]) {
+    ctx.beginPath();
+    ctx.arc(x, y, 3.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // hazard band
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 196, 256, 34);
+  ctx.clip();
+  for (let i = -2; i < 12; i++) {
+    ctx.fillStyle = i % 2 === 0 ? '#e0a23f' : '#141a24';
+    ctx.beginPath();
+    ctx.moveTo(i * 32, 230);
+    ctx.lineTo(i * 32 + 22, 230);
+    ctx.lineTo(i * 32 + 46, 196);
+    ctx.lineTo(i * 32 + 24, 196);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+  // stencil
+  ctx.fillStyle = 'rgba(200,220,250,0.78)';
+  ctx.font = '800 50px "Arial Black", Arial, sans-serif';
+  ctx.fillText('V-01', 28, 84);
+  ctx.font = '700 17px ui-monospace, Menlo, monospace';
+  ctx.fillStyle = 'rgba(150,180,220,0.7)';
+  ctx.fillText('VECTOR RANGE SUPPLY', 28, 110);
+  // scuffs
+  ctx.strokeStyle = 'rgba(200,220,255,0.12)';
+  ctx.lineWidth = 1.2;
+  for (let i = 0; i < 24; i++) {
+    const x = Math.random() * 256;
+    const y = Math.random() * 190;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + 12 + Math.random() * 26, y + (Math.random() - 0.5) * 6);
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
   return tex;
 }
 
@@ -144,7 +366,7 @@ export function makeScreenTexture(): THREE.CanvasTexture {
   // stats blocks on the right
   const blocks = [
     ['06', 'MODES'],
-    ['05', 'WEAPONS'],
+    ['20', 'WEAPONS'],
     ['05', 'LEVELS'],
   ];
   blocks.forEach(([num, label], i) => {
@@ -183,6 +405,55 @@ export function makeScreenTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
+  return tex;
+}
+
+/** Brushed-metal micro detail: shared roughness + bump map that adds wear, oil smudges and scratches to gun metal. */
+export function makeMetalDetailTexture(): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(256, 256);
+  ctx.fillStyle = 'rgb(214,214,214)';
+  ctx.fillRect(0, 0, 256, 256);
+  // oil smudges and worn bright patches
+  for (let i = 0; i < 26; i++) {
+    const x = Math.random() * 256;
+    const y = Math.random() * 256;
+    const r = 14 + Math.random() * 36;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    const dark = Math.random() > 0.45;
+    g.addColorStop(0, dark ? 'rgba(150,150,150,0.5)' : 'rgba(245,245,245,0.4)');
+    g.addColorStop(1, 'rgba(214,214,214,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  // brushed streaks along the barrel direction
+  for (let i = 0; i < 240; i++) {
+    const y = Math.random() * 256;
+    const x = Math.random() * 256;
+    const len = 20 + Math.random() * 90;
+    ctx.strokeStyle = Math.random() > 0.5 ? 'rgba(170,170,170,0.35)' : 'rgba(245,245,245,0.28)';
+    ctx.lineWidth = Math.random() > 0.8 ? 1.4 : 0.8;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + len, y + (Math.random() - 0.5) * 1.5);
+    ctx.stroke();
+  }
+  // deeper scratches
+  for (let i = 0; i < 20; i++) {
+    const x = Math.random() * 256;
+    const y = Math.random() * 256;
+    const a = Math.random() * Math.PI;
+    const len = 8 + Math.random() * 22;
+    ctx.strokeStyle = 'rgba(140,140,140,0.5)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + Math.cos(a) * len, y + Math.sin(a) * len);
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.NoColorSpace;
   return tex;
 }
 

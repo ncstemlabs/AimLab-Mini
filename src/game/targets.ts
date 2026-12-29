@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { makeGlowTexture } from './textures';
+import { makeBlobShadowTexture, makeGlowTexture } from './textures';
 
 /* ------------------------------------------------------------------ */
 /* Shared geometries                                                   */
@@ -96,6 +96,25 @@ function glowSprite(color: number, opacity: number, scale: number): THREE.Sprite
   sprite.scale.set(scale, scale, 1);
   sprite.renderOrder = 4;
   return sprite;
+}
+
+/** Soft dark contact shadow that sits on the floor under a target or bot at any quality level. */
+const blobGeo = new THREE.PlaneGeometry(1, 1);
+let blobTex: THREE.Texture | null = null;
+// Opacity is quantised to 0.05 steps so every spawn shares one of a few cached materials instead of allocating a new one.
+const blobMats = new Map<number, THREE.MeshBasicMaterial>();
+export function createGroundShadow(opacity = 0.5): THREE.Mesh {
+  if (!blobTex) blobTex = makeBlobShadowTexture();
+  const key = Math.round(opacity * 20);
+  let mat = blobMats.get(key);
+  if (!mat) {
+    mat = new THREE.MeshBasicMaterial({ map: blobTex, transparent: true, opacity: key / 20, depthWrite: false, color: 0x000000, toneMapped: false });
+    blobMats.set(key, mat);
+  }
+  const mesh = new THREE.Mesh(blobGeo, mat);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.renderOrder = 1;
+  return mesh;
 }
 
 export function disposeTargetMaterials(colors: { shell?: number; ring?: number; core?: number; diamond?: number }): void {
@@ -371,6 +390,11 @@ export function createBotVisual(variant: BotVariant): BotVisual {
   hpFill.renderOrder = 31;
   hpGroup.add(hpBg, hpFill);
   group.add(hpGroup);
+
+  // Solid armour parts cast real shadows on the high tier; glows and health bars stay out of the shadow pass.
+  group.traverse((o) => {
+    if (o instanceof THREE.Mesh && o.material instanceof THREE.MeshStandardMaterial) o.castShadow = true;
+  });
 
   return { group, legL, legR, armL, armR, torso, head, hpGroup, hpFill, hpMat, visorMat, coreMat: coreMatB, muzzle, charge, chargeMat };
 }

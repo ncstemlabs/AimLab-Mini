@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
   MODES,
   WEAPONS,
@@ -34,6 +38,7 @@ import { WorldFX } from './fx';
 import {
   TARGET_COLORS,
   createBotVisual,
+  createGroundShadow,
   createTargetVisual,
   type BotVariant,
   type BotVisual,
@@ -42,6 +47,7 @@ import {
 } from './targets';
 import { audio, type GunKind } from './audio';
 import { HudFX } from './hudfx';
+import { createEnvironmentMap } from './environment';
 
 const EYE = 1.7;
 /** Crouch / slide camera heights and slide tuning. */
@@ -138,6 +144,8 @@ interface SphereTarget {
   radius: number;
   coreRatio: number;
   visual: TargetVisual;
+  /** Soft blob shadow on the floor under the target. */
+  shadow: THREE.Mesh;
   alive: boolean;
   spawnTime: number;
   bornAt: number;
@@ -158,6 +166,8 @@ interface BotEntity {
   accent: number;
   pos: THREE.Vector3;
   visual: BotVisual;
+  /** Soft blob shadow on the floor under the bot (all tiers; real sun shadows add on top at high). */
+  shadow: THREE.Mesh;
   hp: number;
   maxHp: number;
   headR: number;
@@ -252,9 +262,20 @@ export class GameEngine {
   private weaponRoot: THREE.Group;
   private models: Record<WeaponId, WeaponModel>;
   private fillLight!: THREE.PointLight;
+  private composer: EffectComposer | null = null;
+  private composerW = 0;
+  private composerH = 0;
+  private composerPr = 0;
+  /** True when frames go through the HDR bloom chain (high tier only). */
+  private usePost = false;
+  /** True when the sun shadow map is active (high tier only). */
+  private shadowsOn = false;
+  private envTex: THREE.Texture | null = null;
   private quality: QualityLevel = 'high';
   /** Auto quality governor: extra steps down from the device base tier. */
   private autoStep = 0;
+  /** Highest auto step that already failed in this session; the governor never climbs back above it. */
+  private failedFromStep = -1;
   private autoBase: QualityLevel | null = null;
   private qualityScale = 1;
   private perfAvgMs = 16.7;
@@ -386,15 +407,24 @@ export class GameEngine {
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.32;
+    this.renderer.toneMappingExposure = 1.18;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x0a1220);
-    this.scene.fog = new THREE.Fog(0x0a1220, 55, 135);
+    this.scene.fog = new THREE.Fog(0x0a1220, 58, 140);
 
     this.camera = new THREE.PerspectiveCamera(settings.fov, window.innerWidth / window.innerHeight, 0.02, 170);
     this.camera.rotation.order = 'YXZ';
     this.scene.add(this.camera);
+
+    // Image-based lighting: procedural sky/arena reflections light metal, gloss and the viewmodel.
+    this.envTex = createEnvironmentMap(this.renderer);
+    if (this.envTex) {
+      this.scene.environment = this.envTex;
+      this.scene.environmentIntensity = 0.8;
+    }
 
     // soft fill light rides with the camera so the viewmodel and close geometry stay readable
     this.fillLight = new THREE.PointLight(0xcfe2ff, 4.2, 3.4, 2);
@@ -403,6 +433,7 @@ export class GameEngine {
 
     this.arena = buildArena(this.scene);
     this.fx = new WorldFX(this.scene);
+    this.setupPost();
     this.applyQuality();
     this.hudFx = new HudFX(fxContainer);
     this.hudFx.applySettings(settings);
@@ -447,12 +478,61 @@ export class GameEngine {
     return q === 'low' ? 0 : q === 'medium' ? 1 : 2;
   }
 
-  /** Apply the resolved graphics tier: render resolution cap, particle budget, extra lights. */
+  /** HDR bloom chain (high tier): scene -> bloom -> tone map + sRGB output. */
+  private setupPost(): void {
+    try {
+      // Half-float render targets need a colour-buffer extension; without it High renders directly instead.
+      const ext = this.renderer.extensions;
+      if (!ext.has('EXT_color_buffer_float') && !ext.has('EXT_color_buffer_half_float')) {
+        this.composer = null;
+        return;
+      }
+      const w = Math.max(1, window.innerWidth);
+      const h = Math.max(1, window.innerHeight);
+      const rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: 4 });
+      const composer = new EffectComposer(this.renderer, rt);
+      composer.addPass(new RenderPass(this.scene, this.camera));
+      const bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.24, 0.42, 0.72);
+      composer.addPass(bloom);
+      composer.addPass(new OutputPass());
+      this.composer = composer;
+      this.composerW = 0;
+      this.composerH = 0;
+      this.composerPr = 0;
+      this.syncComposerSize();
+    } catch {
+      // Very old GPUs without float render targets fall back to direct rendering.
+      this.composer = null;
+    }
+  }
+
+  /** Resize the bloom chain only when window size or render pixel ratio really changed. */
+  private syncComposerSize(): void {
+    if (!this.composer) return;
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    const pr = this.renderer.getPixelRatio();
+    if (w === this.composerW && h === this.composerH && pr === this.composerPr) return;
+    this.composerW = w;
+    this.composerH = h;
+    this.composerPr = pr;
+    this.composer.setPixelRatio(pr);
+    this.composer.setSize(w, h);
+  }
+
+  /** Draw the frame through the bloom chain when it is active, otherwise straight to the canvas. */
+  private renderFrame(dt: number): void {
+    if (this.usePost && this.composer) this.composer.render(dt);
+    else this.renderer.render(this.scene, this.camera);
+  }
+
+  /** Apply the resolved graphics tier: render resolution cap, particle budget, extra lights, shadows and bloom. */
   private applyQuality(): void {
     const base = resolveQuality(this.settings.graphicsQuality, detectDeviceKind());
     const auto = this.settings.graphicsQuality === 'auto';
     if (!auto || this.autoBase !== base) {
       this.autoStep = 0;
+      this.failedFromStep = -1;
       this.autoBase = base;
     }
     const baseIdx = GameEngine.tierIndex(base);
@@ -462,11 +542,21 @@ export class GameEngine {
     const tier = (['low', 'medium', 'high'] as QualityLevel[])[tierIdx];
     this.quality = tier;
     const dpr = window.devicePixelRatio || 1;
-    const baseCap = tier === 'low' ? 1 : tier === 'medium' ? 1.35 : 1.75;
-    this.renderer.setPixelRatio(Math.max(0.6, Math.min(dpr, baseCap * this.qualityScale)));
+    const baseCap = tier === 'low' ? 1 : tier === 'medium' ? 1.3 : 1.6;
+    const pr = Math.max(0.6, Math.min(dpr, baseCap * this.qualityScale));
+    this.renderer.setPixelRatio(pr);
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    this.syncComposerSize();
     this.fx.setQuality(tier);
     this.fillLight.visible = tier !== 'low';
+    // High tier only: soft sun shadow map and HDR bloom. The auto governor steps down when frames run slow.
+    // three swaps shader programs by itself when the light set or tone-mapping path changes, so no manual recompile is needed.
+    const wantShadows = tier === 'high';
+    if (wantShadows !== this.shadowsOn) {
+      this.shadowsOn = wantShadows;
+      this.arena.setShadows(wantShadows);
+    }
+    this.usePost = tier === 'high' && !!this.composer;
   }
 
   /** Frame-time guard for Auto quality: step down when frames stay slow, step back up when there is headroom. */
@@ -484,11 +574,13 @@ export class GameEngine {
       this.perfFastT = Math.max(0, this.perfFastT - dt * 0.5);
     }
     if (this.perfSlowT > 2.2 && this.autoStep < 5) {
+      // Remember that this tier was too slow, so the governor never loops back up into it.
+      this.failedFromStep = Math.max(this.failedFromStep, this.autoStep);
       this.autoStep += 1;
       this.perfSlowT = 0;
       this.perfFastT = 0;
       this.applyQuality();
-    } else if (this.perfFastT > 9 && this.autoStep > 0) {
+    } else if (this.perfFastT > 9 && this.autoStep > 0 && this.autoStep - 1 > this.failedFromStep) {
       this.autoStep -= 1;
       this.perfFastT = 0;
       this.perfSlowT = 0;
@@ -704,6 +796,8 @@ export class GameEngine {
     this.unbindEvents();
     this.clearWorld();
     this.hudFx.destroy();
+    this.composer?.dispose();
+    this.envTex?.dispose();
     this.renderer.dispose();
   }
 
@@ -736,6 +830,8 @@ export class GameEngine {
       aimAssist: this.settings.aimAssist,
       quality: this.quality,
       autoStep: this.autoStep,
+      postFx: this.usePost,
+      shadows: this.shadowsOn,
       fov: this.camera.fov,
       crouching: this.crouchHeld || this.crouchToggled,
       sliding: this.slideT > 0,
@@ -911,6 +1007,7 @@ export class GameEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
+    this.syncComposerSize();
   };
 
   private onVisibility = (): void => {
@@ -1112,12 +1209,18 @@ export class GameEngine {
   }
 
   private beginCountdown(): void {
-    this.phase = 'countdown';
     this.pausedFromCountdown = false;
-    this.countdownStep = 3;
-    this.countdownT = 0.85;
     this.adsT = 0;
     this.firing = false;
+    // Skip-countdown option: the start action drops straight into live play.
+    if (this.settings.skipCountdown) {
+      this.hudFx.setActive(true);
+      this.startPlaying();
+      return;
+    }
+    this.phase = 'countdown';
+    this.countdownStep = 3;
+    this.countdownT = 0.85;
     this.hudFx.setActive(true);
     this.hudFx.setCountdown('3', 'GET READY');
     audio.countdownTick(false);
@@ -1164,6 +1267,7 @@ export class GameEngine {
 
   private startPlaying(): void {
     this.phase = 'playing';
+    this.hudFx.setActive(true);
     this.elapsed = 0;
     this.combat.hp = this.combat.maxHp;
     this.combat.downUntil = 0;
@@ -1269,11 +1373,15 @@ export class GameEngine {
   }
 
   private clearWorld(): void {
-    for (const t of this.targets) this.scene.remove(t.visual.group);
+    for (const t of this.targets) {
+      this.scene.remove(t.visual.group);
+      this.scene.remove(t.shadow);
+    }
     this.targets = [];
     for (const b of this.bots) {
       this.scene.remove(b.visual.group);
       this.scene.remove(b.visual.hpGroup);
+      this.scene.remove(b.shadow);
     }
     this.bots = [];
     this.pendingBots = [];
@@ -1308,7 +1416,7 @@ export class GameEngine {
       this.arena.update(dt, this.time);
       this.updateCinematic(dt);
       this.fx.update(dt, this.camera);
-      this.renderer.render(this.scene, this.camera);
+      this.renderFrame(dt);
       return;
     }
 
@@ -1316,7 +1424,7 @@ export class GameEngine {
       this.arena.update(dt, this.time);
       this.applyStaticView();
       this.updateWeaponPose(0);
-      this.renderer.render(this.scene, this.camera);
+      this.renderFrame(dt);
       return;
     }
 
@@ -1330,7 +1438,7 @@ export class GameEngine {
       this.updateHudCrosshair();
       this.fx.update(dt, this.camera);
       this.emitHud(false);
-      this.renderer.render(this.scene, this.camera);
+      this.renderFrame(dt);
       return;
     }
 
@@ -1354,7 +1462,7 @@ export class GameEngine {
     this.updateHudCrosshair();
     this.fx.update(dt, this.camera);
     this.emitHud(false);
-    this.renderer.render(this.scene, this.camera);
+    this.renderFrame(dt);
 
     if (this.config && this.elapsed >= this.config.duration - 1e-4) {
       this.finishSession(true);
@@ -2015,6 +2123,18 @@ export class GameEngine {
     // Semi-auto shots give one short pulse. Full-auto weapons rely on hit pulses instead of a constant buzz.
     if (!w.auto) this.vibrate(w.class === 'sniper' || w.class === 'cannon' ? 14 : 9);
 
+    // Eject a tumbling brass casing and a light powder puff from the muzzle.
+    const casPos = this.tmpG.copy(muzzlePos).addScaledVector(fwd, -0.5).addScaledVector(right, 0.085).addScaledVector(up, 0.035);
+    const casVel = new THREE.Vector3()
+      .copy(right)
+      .multiplyScalar(1.5 + Math.random() * 0.9)
+      .addScaledVector(up, 0.95 + Math.random() * 0.65)
+      .addScaledVector(fwd, 0.3 + Math.random() * 0.25)
+      .addScaledVector(this.player.vel, 0.55);
+    casVel.y += (Math.random() - 0.5) * 0.3;
+    this.fx.spawnCasing(casPos, casVel);
+    this.fx.spawnSmoke(muzzlePos, fwd, w.class === 'cannon' ? 1.5 : w.class === 'sniper' ? 1.3 : 0.8);
+
     // hitscan
     const hit = this.castRay(origin, dir);
     const tracer = TRACERS[w.class];
@@ -2214,11 +2334,27 @@ export class GameEngine {
 
     this.fx.spawnBurst(point, 0x9fc4ff, 5, 2.4, 0.036, 0.3, { up: 0.15, grav: 7, jitter: 0.02 });
     this.fx.spawnRing(point, 0x7fb6ff, 0.12, 0.8, 0.22);
+    this.spawnImpactDecal(point);
     this.hudFx.miss();
     if (this.settings.hitSounds && this.clock - this.lastMissSound > 0.08) {
       this.lastMissSound = this.clock;
       audio.miss();
     }
+  }
+
+  /** Scorch mark + dust puff where a missed shot meets a wall, the floor or the ceiling. */
+  private spawnImpactDecal(point: THREE.Vector3): void {
+    const near = 0.25;
+    const n = this.tmpG;
+    if (point.y < near) n.set(0, 1, 0);
+    else if (point.y > ARENA.height - near) n.set(0, -1, 0);
+    else if (point.z < ARENA.backZ + near) n.set(0, 0, 1);
+    else if (point.z > ARENA.frontZ - near) n.set(0, 0, -1);
+    else if (point.x > ARENA.halfWidth - near) n.set(-1, 0, 0);
+    else if (point.x < -ARENA.halfWidth + near) n.set(1, 0, 0);
+    else return;
+    this.fx.spawnDecal(point, n, 0.34 + Math.random() * 0.18);
+    this.fx.spawnSmoke(point, n, 0.7);
   }
 
   private applySphereHit(t: SphereTarget, head: boolean, point: THREE.Vector3): void {
@@ -2411,6 +2547,7 @@ export class GameEngine {
   private removeTarget(t: SphereTarget): void {
     t.alive = false;
     this.scene.remove(t.visual.group);
+    this.scene.remove(t.shadow);
     const i = this.targets.indexOf(t);
     if (i >= 0) this.targets.splice(i, 1);
   }
@@ -2419,6 +2556,7 @@ export class GameEngine {
     b.dead = true;
     this.scene.remove(b.visual.group);
     this.scene.remove(b.visual.hpGroup);
+    this.scene.remove(b.shadow);
     const i = this.bots.indexOf(b);
     if (i >= 0) this.bots.splice(i, 1);
   }
@@ -2499,6 +2637,11 @@ export class GameEngine {
     visual.group.position.copy(pos);
     visual.group.scale.setScalar(radius * 0.3);
     this.scene.add(visual.group);
+    const shadow = createGroundShadow(clamp(0.62 - pos.y * 0.035, 0.18, 0.6));
+    shadow.position.set(pos.x, 0.028, pos.z);
+    const shadowSize = Math.max(radius * 1.1, 0.42);
+    shadow.scale.set(shadowSize, shadowSize, 1);
+    this.scene.add(shadow);
     const t: SphereTarget = {
       id: this.nextId++,
       kind,
@@ -2506,6 +2649,7 @@ export class GameEngine {
       radius,
       coreRatio,
       visual,
+      shadow,
       alive: true,
       spawnTime: this.elapsed,
       bornAt: this.clock,
@@ -2913,6 +3057,11 @@ export class GameEngine {
     const accent = visual.hpMat.color.getHex();
     this.scene.add(visual.group);
     this.scene.add(visual.hpGroup);
+    const shadow = createGroundShadow(0.55);
+    shadow.scale.set(1.45, 2.25, 1);
+    shadow.position.set(0, 0.03, 0);
+    shadow.visible = startDelay <= 0;
+    this.scene.add(shadow);
 
     const pos = new THREE.Vector3(bx, 0, bz);
     const dx = this.player.pos.x - bx;
@@ -2926,6 +3075,7 @@ export class GameEngine {
     visual.hpGroup.visible = false;
     visual.hpGroup.position.set(bx, 2.55, bz);
     visual.hpFill.scale.x = 1;
+    shadow.position.set(bx, 0.03, bz);
 
     const b: BotEntity = {
       id: this.nextId++,
@@ -2933,6 +3083,7 @@ export class GameEngine {
       accent,
       pos,
       visual,
+      shadow,
       hp,
       maxHp: hp,
       headR: 0.25 * (0.8 + 0.2 * d.sizeMult),
@@ -3156,6 +3307,12 @@ export class GameEngine {
     v.hpGroup.visible = active;
     v.hpGroup.position.set(b.pos.x, b.pos.y + 2.55, b.pos.z);
     v.hpGroup.quaternion.copy(this.camera.quaternion);
+    // contact shadow stays on the floor and fades as the bot jumps
+    b.shadow.visible = active;
+    b.shadow.position.set(b.pos.x, 0.03, b.pos.z);
+    const jumpK = clamp(b.pos.y * 0.25, 0, 0.6);
+    b.shadow.scale.set(1.45 - jumpK * 0.5, 2.25 - jumpK * 0.7, 1);
+    (b.shadow.material as THREE.MeshBasicMaterial).opacity = clamp(0.55 - b.pos.y * 0.18, 0.16, 0.55);
     this.updateBotHpBar(b, regenerating);
   }
 
@@ -3226,6 +3383,12 @@ export class GameEngine {
       const pulse = 1 + Math.sin(this.clock * 5.2 + t.seed) * 0.045;
       v.group.position.copy(t.pos);
       v.group.scale.setScalar(t.radius * (0.35 + 0.65 * easeOutCubic(k)));
+      // grounded contact shadow: grows and darkens as the target drops toward the floor
+      const th = Math.max(0, t.pos.y);
+      const shSize = Math.max(t.radius * (1.05 + th * 0.045), 0.4) * (0.4 + 0.6 * easeOutCubic(k));
+      t.shadow.position.set(t.pos.x, 0.028, t.pos.z);
+      t.shadow.scale.set(shSize, shSize, 1);
+      (t.shadow.material as THREE.MeshBasicMaterial).opacity = clamp(0.62 - th * 0.04, 0.14, 0.6) * easeOutCubic(k);
 
       if (t.kind === 'grid') {
         if (v.ringA) v.ringA.rotation.z += dt * 0.55;

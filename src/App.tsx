@@ -24,7 +24,7 @@ import type {
 } from './game/types';
 import { GameEngine } from './game/engine';
 import { audio } from './game/audio';
-import { clearProfile, loadProfile, saveProfile } from './game/storage';
+import { clearProfile, loadProfile, sanitizeProfile, saveProfile } from './game/storage';
 import { defaultProfile } from './game/config';
 import { Sidebar, HomeOverlay, type MenuScreen } from './ui/Sidebar';
 import { ModeSelect } from './ui/ModeSelect';
@@ -316,7 +316,8 @@ export default function App() {
     const p = profileRef.current;
     const touch = resolveControlScheme(p.settings.controlScheme, detectDeviceKind()) === 'touch';
     const portrait = window.innerHeight > window.innerWidth;
-    if (touch && portrait && !p.flags.portraitOk) {
+    // Only phones get the rotate prompt: tablets in portrait already have a wide enough view.
+    if (touch && portrait && deviceKind === 'mobile' && !p.flags.portraitOk) {
       setGate('rotate');
       return;
     }
@@ -326,7 +327,7 @@ export default function App() {
     }
     setGate(null);
     startEngine();
-  }, [startEngine]);
+  }, [startEngine, deviceKind]);
 
   const startSession = proceedStart;
 
@@ -362,6 +363,17 @@ export default function App() {
     setResult(null);
     engineRef.current?.updateSettings(fresh.settings);
     engineRef.current?.updateSkins(fresh.skins);
+  }, []);
+
+  /** Load a profile from a backup file. Every field is sanitised; bad data falls back to safe defaults. */
+  const replaceProfile = useCallback((raw: Profile) => {
+    const clean = sanitizeProfile(raw);
+    profileRef.current = clean;
+    saveProfile(clean);
+    setProfile(clean);
+    setResult(null);
+    engineRef.current?.updateSettings(clean.settings);
+    engineRef.current?.updateSkins(clean.skins);
   }, []);
 
   // Enter starts a session from the home screen
@@ -412,7 +424,9 @@ export default function App() {
             {screen === 'loadout' && <Loadout profile={profile} updateProfile={updateProfile} />}
             {screen === 'difficulty' && <DifficultyScreen profile={profile} updateProfile={updateProfile} />}
             {screen === 'stats' && <StatsScreen profile={profile} />}
-            {screen === 'settings' && <SettingsScreen profile={profile} updateProfile={updateProfile} onReset={resetAll} device={deviceKind} />}
+            {screen === 'settings' && (
+              <SettingsScreen profile={profile} updateProfile={updateProfile} onReset={resetAll} onReplaceProfile={replaceProfile} device={deviceKind} />
+            )}
           </main>
         </div>
       )}
@@ -480,6 +494,10 @@ export default function App() {
                   settings: touchMode ? { ...p.settings, touchSensitivity: v } : { ...p.settings, sensitivity: v },
                 }))
               }
+              fov={profile.settings.fov}
+              onFov={(v) => updateProfile((p) => ({ ...p, settings: { ...p.settings, fov: v } }))}
+              volume={profile.settings.volMaster}
+              onVolume={(v) => updateProfile((p) => ({ ...p, settings: { ...p.settings, volMaster: v } }))}
             />
           )}
 

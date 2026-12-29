@@ -214,6 +214,14 @@ const PATHS: Record<string, JSX.Element> = {
       <path d="M6 10h.5M9.5 10h.5M13 10h.5M16.5 10h.5M6 13.5h.5M9.5 13.5h.5M13 13.5h.5M16.5 13.5h.5M8 16h8" />
     </>
   ),
+  download: <path d="M12 3.5v12M7.5 11l4.5 4.5 4.5-4.5M4.5 20h15" />,
+  upload: <path d="M12 16V4M7.5 8.5 12 4l4.5 4.5M4.5 20h15" />,
+  copy: (
+    <>
+      <rect x="8.5" y="8.5" width="11" height="12" rx="2" />
+      <path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2" />
+    </>
+  ),
 };
 
 const FILLED: Record<string, boolean> = { play: true };

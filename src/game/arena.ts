@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { makeFloorTexture, makeScreenTexture } from './textures';
+import { makeCrateTexture, makeFloorRoughnessTexture, makeFloorTexture, makeScreenTexture, makeShaftTexture } from './textures';
 
 export const ARENA = {
   halfWidth: 25,
@@ -12,6 +12,8 @@ export const ARENA = {
 export interface ArenaHandle {
   group: THREE.Group;
   update(dt: number, time: number): void;
+  /** Toggle the real-time sun shadow map (high tier only). */
+  setShadows(on: boolean): void;
 }
 
 function box(
@@ -38,11 +40,16 @@ export function buildArena(scene: THREE.Scene): ArenaHandle {
 
   const floorMat = new THREE.MeshStandardMaterial({
     map: makeFloorTexture(),
-    roughness: 0.55,
-    metalness: 0.32,
-    color: 0xffffff,
+    roughnessMap: makeFloorRoughnessTexture(),
+    roughness: 1.0,
+    metalness: 0.42,
+    color: 0xe8efff,
+    envMapIntensity: 0.95,
   });
   floorMat.map!.repeat.set(6.6, 7.6);
+  floorMat.roughnessMap!.repeat.set(6.6, 7.6);
+  floorMat.map!.anisotropy = 8;
+  floorMat.roughnessMap!.anisotropy = 8;
 
   const wallMat = new THREE.MeshStandardMaterial({ color: 0x223048, roughness: 0.86, metalness: 0.14 });
   const wallPanelA = new THREE.MeshStandardMaterial({ color: 0x2b3c56, roughness: 0.68, metalness: 0.28 });
@@ -64,6 +71,7 @@ export function buildArena(scene: THREE.Scene): ArenaHandle {
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(68, 78), floorMat);
   floor.rotation.x = -Math.PI / 2;
   floor.position.set(0, 0, -12);
+  floor.receiveShadow = true;
   group.add(floor);
 
   // Floor accent lines
@@ -82,6 +90,84 @@ export function buildArena(scene: THREE.Scene): ArenaHandle {
     group.add(box(0.3, 0.02, 0.3, lineBlue, x, 0.014, -6.5));
   }
   group.add(box(1.1, 0.016, 1.1, lineWarm, 0, 0.013, -6.5));
+
+  // hazard stripe blocks on both ends of the firing line
+  const hazardA = new THREE.MeshStandardMaterial({ color: 0xd99a3a, roughness: 0.62, metalness: 0.25 });
+  const hazardB = new THREE.MeshStandardMaterial({ color: 0x141a24, roughness: 0.7, metalness: 0.3 });
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 9; i++) {
+      const mat = i % 2 === 0 ? hazardA : hazardB;
+      group.add(box(0.62, 0.012, 0.34, mat, side * (7.8 + i * 0.62), 0.011, -6.5));
+      group.add(box(0.62, 0.012, 0.34, mat, side * (7.8 + i * 0.62), 0.011, -5.86));
+    }
+  }
+
+  // ---------------- Range crates (depth cues beside the firing line) ----------------
+  const crateMat = new THREE.MeshStandardMaterial({ map: makeCrateTexture(), roughness: 0.58, metalness: 0.42, envMapIntensity: 0.8 });
+  const crateDefs: [number, number, number, number, number][] = [
+    [-20.6, 6.4, 0.1, 1.45, 1.3],
+    [-20.2, 4.9, 0.05, 1.25, 1.0],
+    [20.6, 7.0, -0.12, 1.5, 1.45],
+    [20.5, 5.45, 0.08, 1.2, 1.0],
+    [-21.0, -1.6, 0.25, 1.4, 1.15],
+    [21.0, -2.2, -0.18, 1.45, 1.3],
+  ];
+  for (const [x, z, ry, size, topSize] of crateDefs) {
+    const yaw = ry + Math.PI / 2;
+    const base = new THREE.Mesh(new THREE.BoxGeometry(size, size, size), crateMat);
+    base.position.set(x, size / 2, z);
+    base.rotation.y = yaw;
+    group.add(base);
+    const top = new THREE.Mesh(new THREE.BoxGeometry(topSize * 0.82, topSize * 0.72, topSize * 0.82), crateMat);
+    top.position.set(x + Math.cos(yaw) * 0.12, size + topSize * 0.36, z - Math.sin(yaw) * 0.12);
+    top.rotation.y = yaw + 0.22;
+    group.add(top);
+  }
+
+  // ---------------- Volumetric light shafts under the ceiling panels ----------------
+  {
+    const shaftTex = makeShaftTexture();
+    const cols = [-10.5, 0, 10.5];
+    const topY = ARENA.height - 0.82;
+    const botY = 0.25;
+    const pos: number[] = [];
+    const uvs: number[] = [];
+    const idx: number[] = [];
+    const quad = (ax: number, az: number, bx: number, bz: number, cx: number, cz: number, dx: number, dz: number) => {
+      const base = pos.length / 3;
+      // top two corners first, then bottom two
+      pos.push(ax, topY, az, bx, topY, bz, cx, botY, cz, dx, botY, dz);
+      uvs.push(0, 0, 1, 0, 1, 1, 0, 1);
+      idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    };
+    for (let i = 0; i < 7; i++) {
+      const z = -42 + i * 8.5;
+      for (const x of cols) {
+        // plane across X (faces the player) and plane across Z
+        quad(x - 3.0, z, x + 3.0, z, x + 5.2, z, x - 5.2, z);
+        quad(x, z - 0.85, x, z + 0.85, x, z + 3.1, x, z - 3.1);
+      }
+    }
+    const shaftGeo = new THREE.BufferGeometry();
+    shaftGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    shaftGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    shaftGeo.setIndex(idx);
+    const shaftMat = new THREE.MeshBasicMaterial({
+      map: shaftTex,
+      color: 0x9ec4ff,
+      transparent: true,
+      opacity: 0.13,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+    const shafts = new THREE.Mesh(shaftGeo, shaftMat);
+    shafts.renderOrder = 3;
+    shafts.frustumCulled = false;
+    activeStrips.push({ mat: shaftMat, base: 0.13, phase: 1.2, speed: 0.25 });
+    group.add(shafts);
+  }
 
   // player spawn ring
   const ringMat = new THREE.MeshBasicMaterial({ color: 0x5aabff, transparent: true, opacity: 0.8, toneMapped: false, depthWrite: false, side: THREE.DoubleSide });
@@ -221,6 +307,16 @@ export function buildArena(scene: THREE.Scene): ArenaHandle {
   const sun = new THREE.DirectionalLight(0xe2edff, 2.1);
   sun.position.set(9, 24, 16);
   sun.target.position.set(0, 0, -16);
+  sun.castShadow = false;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.camera.left = -38;
+  sun.shadow.camera.right = 38;
+  sun.shadow.camera.top = 42;
+  sun.shadow.camera.bottom = -42;
+  sun.shadow.camera.near = 1;
+  sun.shadow.camera.far = 95;
+  sun.shadow.bias = -0.0006;
+  sun.shadow.normalBias = 0.05;
   group.add(sun);
   group.add(sun.target);
 
@@ -275,6 +371,17 @@ export function buildArena(scene: THREE.Scene): ArenaHandle {
   const dust = new THREE.Points(dustGeo, dustMat);
   group.add(dust);
 
+  // Shadow flags: the floor and solid structure receive, pillars, trims, crates and ledges cast.
+  const castMats = new Set<THREE.Material>([pillarMat, trimMat, crateMat]);
+  group.traverse((o) => {
+    if (!(o instanceof THREE.Mesh)) return;
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    if (mats.every((m) => m instanceof THREE.MeshStandardMaterial)) {
+      o.receiveShadow = true;
+      if (mats.some((m) => castMats.has(m))) o.castShadow = true;
+    }
+  });
+
   scene.add(group);
 
   const update = (dt: number, time: number) => {
@@ -290,5 +397,11 @@ export function buildArena(scene: THREE.Scene): ArenaHandle {
     dustGeo.attributes.position.needsUpdate = true;
   };
 
-  return { group, update };
+  return {
+    group,
+    update,
+    setShadows(on: boolean) {
+      if (sun.castShadow !== on) sun.castShadow = on;
+    },
+  };
 }

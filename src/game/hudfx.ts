@@ -92,6 +92,7 @@ export class HudFX {
     this.ch.style.setProperty('--ch-thick', `${c.thickness}px`);
     this.ch.style.setProperty('--ch-gap', `${c.gap}px`);
     this.ch.classList.toggle('no-dot', !c.dot);
+    this.ch.classList.toggle('no-outline', !c.outline);
   }
 
   setGap(px: number): void {

@@ -347,7 +347,7 @@ export const DEFAULT_SETTINGS: Settings = {
   sensitivity: 1.0,
   adsSensitivity: 1.0,
   fov: 80,
-  crosshair: { color: '#e9f2ff', length: 10, thickness: 2, gap: 5, dot: true },
+  crosshair: { color: '#e9f2ff', length: 10, thickness: 2, gap: 5, dot: true, outline: true },
   hitSounds: true,
   screenShake: true,
   damageNumbers: true,
@@ -370,6 +370,7 @@ export const DEFAULT_SETTINGS: Settings = {
   graphicsQuality: 'auto',
   vibration: true,
   showFps: false,
+  skipCountdown: false,
   keybinds: { ...DEFAULT_KEYBINDS } as Keybinds,
 };
 

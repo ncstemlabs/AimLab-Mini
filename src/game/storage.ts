@@ -79,6 +79,7 @@ export function sanitizeProfile(raw: unknown): Profile {
     base.settings.graphicsQuality = oneOf(s.graphicsQuality, ['auto', 'low', 'medium', 'high'] as const, base.settings.graphicsQuality);
     base.settings.vibration = typeof s.vibration === 'boolean' ? s.vibration : base.settings.vibration;
     base.settings.showFps = typeof s.showFps === 'boolean' ? s.showFps : base.settings.showFps;
+    base.settings.skipCountdown = typeof s.skipCountdown === 'boolean' ? s.skipCountdown : base.settings.skipCountdown;
     base.settings.touchButtonPos = sanitizeTouchPos(s.touchButtonPos);
     base.settings.keybinds = sanitizeKeybinds(s.keybinds);
     if (isObj(s.crosshair)) {
@@ -88,6 +89,7 @@ export function sanitizeProfile(raw: unknown): Profile {
       base.settings.crosshair.thickness = num(c.thickness, base.settings.crosshair.thickness, 1, 5);
       base.settings.crosshair.gap = num(c.gap, base.settings.crosshair.gap, 0, 16);
       base.settings.crosshair.dot = typeof c.dot === 'boolean' ? c.dot : base.settings.crosshair.dot;
+      base.settings.crosshair.outline = typeof c.outline === 'boolean' ? c.outline : base.settings.crosshair.outline;
     }
   }
 

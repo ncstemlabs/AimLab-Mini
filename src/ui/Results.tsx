@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { DIFFICULTIES, MODES, WEAPONS, rankForLevel } from '../game/config';
 import type { DifficultyId, ResultView } from '../game/types';
 import { audio } from '../game/audio';
@@ -32,6 +32,7 @@ export function Results({
   const xpVal = useCountUp(result.xpGained, 1100, 500);
   const mounted = useMounted(120);
   const xpBarOn = useMounted(700);
+  const [copyLabel, setCopyLabel] = useState('COPY SUMMARY');
 
   useEffect(() => {
     const t = window.setTimeout(() => {
@@ -40,6 +41,68 @@ export function Results({
     }, 420);
     return () => window.clearTimeout(t);
   }, [result]);
+
+  // Enter retries the same setup, like the primary button.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code !== 'Enter' || e.repeat) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'BUTTON' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      e.preventDefault();
+      onRetry();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onRetry]);
+
+  const copySummary = async () => {
+    const lines = [
+      `VECTOR · ${mode.name} · ${result.difficultyName} · ${weapon.name}${result.assisted ? ' · assisted' : ''}`,
+      `Score ${fmtInt(result.score)} · ${(result.accuracy * 100).toFixed(1)}% accuracy · ${fmtInt(result.kills)} targets · grade ${result.breakdown.grade}${result.assisted ? '' : result.isPB ? ' · personal best' : ''}`,
+      `Headshots ${(result.headshotPct * 100).toFixed(1)}% · best combo ${result.bestCombo} · +${fmtInt(result.xpGained)} XP`,
+    ];
+    const text = lines.join('\n');
+    let ok = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        // Some browsers leave this promise pending without resolving; race it so the textarea fallback still runs.
+        const write = navigator.clipboard.writeText(text);
+        await Promise.race([
+          write,
+          new Promise<void>((_, reject) => {
+            window.setTimeout(() => reject(new Error('copy timed out')), 800);
+          }),
+        ]);
+        ok = true;
+      }
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      try {
+        // Fallback for browsers without the async Clipboard API (for example plain http on a phone).
+        // A read-only, zero-opacity textarea with an explicit selection range also works on iOS Safari.
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '0';
+        ta.style.left = '0';
+        ta.style.opacity = '0';
+        ta.style.fontSize = '16px';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        ta.setSelectionRange(0, text.length);
+        ok = document.execCommand('copy');
+        ta.remove();
+      } catch {
+        ok = false;
+      }
+    }
+    setCopyLabel(ok ? 'COPIED' : 'COPY FAILED');
+    window.setTimeout(() => setCopyLabel('COPY SUMMARY'), 1600);
+  };
 
   const R = 46;
   const C = 2 * Math.PI * R;
@@ -325,6 +388,10 @@ export function Results({
           <button className="btn btn-secondary btn-lg" onMouseEnter={() => sfx.hover()} onClick={() => { sfx.click(); onChangeMode(); }}>
             <Icon name="grid" size={17} />
             <span>CHANGE MODE</span>
+          </button>
+          <button className="btn btn-ghost btn-lg" onMouseEnter={() => sfx.hover()} onClick={() => { sfx.click(); void copySummary(); }}>
+            <Icon name={copyLabel === 'COPIED' ? 'check' : 'copy'} size={17} />
+            <span>{copyLabel}</span>
           </button>
           <button className="btn btn-ghost btn-lg" onMouseEnter={() => sfx.hover()} onClick={() => { sfx.back(); onMainMenu(); }}>
             <Icon name="home" size={17} />

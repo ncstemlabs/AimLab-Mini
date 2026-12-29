@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CROSSHAIR_COLORS, defaultSettings } from '../game/config';
 import { deviceLabel, resolveControlScheme, resolveQuality, type DeviceKind } from '../game/device';
 import type { CrosshairSettings, Profile, Settings } from '../game/types';
@@ -104,21 +104,78 @@ function InstallCard() {
   );
 }
 
+const CROSSHAIR_PRESETS: { id: string; label: string; values: Partial<CrosshairSettings> }[] = [
+  { id: 'classic', label: 'CLASSIC', values: { length: 10, thickness: 2, gap: 5, dot: true } },
+  { id: 'fine', label: 'FINE DOT', values: { length: 4, thickness: 1, gap: 8, dot: true } },
+  { id: 'bold', label: 'BOLD', values: { length: 14, thickness: 3, gap: 6, dot: false } },
+];
+
 export function SettingsScreen({
   profile,
   updateProfile,
   onReset,
+  onReplaceProfile,
   device,
 }: {
   profile: Profile;
   updateProfile: (fn: (p: Profile) => Profile) => void;
   onReset: () => void;
+  onReplaceProfile: (profile: Profile) => void;
   device: DeviceKind;
 }) {
   const s = profile.settings;
   const c = s.crosshair;
   const [confirmReset, setConfirmReset] = useState(false);
   const [layoutOpen, setLayoutOpen] = useState(false);
+  const [dataMsg, setDataMsg] = useState<string | null>(null);
+  const [pendingImport, setPendingImport] = useState<Profile | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const exportData = () => {
+    try {
+      const blob = new Blob([JSON.stringify(profile, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const stamp = new Date().toISOString().slice(0, 10);
+      a.href = url;
+      a.download = `vector-profile-${stamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      // Keep the blob URL alive long enough for slower mobile browsers to start the download.
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+      setPendingImport(null);
+      setDataMsg('Download started. Look for the backup file in your Downloads folder.');
+    } catch {
+      setDataMsg('This browser could not start the backup download.');
+    }
+  };
+
+  const importData = (file: File) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed: unknown = JSON.parse(String(reader.result));
+        // A real backup has a numeric profile version plus settings, stats and records objects.
+        // Anything else is rejected before it can overwrite the current profile.
+        const obj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+        const okShape =
+          obj(parsed) && typeof parsed.version === 'number' && obj(parsed.settings) && obj(parsed.stats) && obj(parsed.records);
+        if (!okShape) {
+          setPendingImport(null);
+          setDataMsg('That file is not a VECTOR backup. Nothing was changed.');
+          return;
+        }
+        setPendingImport(parsed as unknown as Profile);
+        setDataMsg(null);
+      } catch {
+        setPendingImport(null);
+        setDataMsg('That file is not a VECTOR backup. Nothing was changed.');
+      }
+    };
+    reader.onerror = () => setDataMsg('The browser could not read that file.');
+    reader.readAsText(file);
+  };
   const activeScheme = resolveControlScheme(s.controlScheme, device);
   const quality = resolveQuality(s.graphicsQuality, device);
   const deviceIcon = device === 'mobile' ? 'phone' : device === 'tablet' ? 'tablet' : 'monitor';
@@ -211,6 +268,12 @@ export function SettingsScreen({
             checked={s.autoShoot}
             onChange={(v) => setSettings({ autoShoot: v })}
           />
+          <Toggle
+            label="Skip countdown"
+            description="Start live play the moment the mouse is captured or the touch session begins. No 3-2-1 countdown. Useful for repeat runs."
+            checked={s.skipCountdown}
+            onChange={(v) => setSettings({ skipCountdown: v })}
+          />
           <div className="settings-note">
             <Icon name="info" size={13} /> Assisted runs (touch play with aim assist or auto-shoot) never overwrite clean records. They keep their own best scores, shown in Stats. During touch play, AUTO is a button on screen.
           </div>
@@ -298,11 +361,38 @@ export function SettingsScreen({
           <div className="ch-preview" aria-hidden="true">
             <div className="chp-grid" />
             <div className="chp-ring" />
-            <span className="chp-line" style={{ width: c.thickness, height: len, background: c.color, left: `calc(50% - ${c.thickness / 2}px)`, top: `calc(50% - ${c.gap + len}px)` }} />
-            <span className="chp-line" style={{ width: c.thickness, height: len, background: c.color, left: `calc(50% - ${c.thickness / 2}px)`, top: `calc(50% + ${c.gap}px)` }} />
-            <span className="chp-line" style={{ height: c.thickness, width: len, background: c.color, top: `calc(50% - ${c.thickness / 2}px)`, left: `calc(50% - ${c.gap + len}px)` }} />
-            <span className="chp-line" style={{ height: c.thickness, width: len, background: c.color, top: `calc(50% - ${c.thickness / 2}px)`, left: `calc(50% + ${c.gap}px)` }} />
-            {c.dot && <span className="chp-dot" style={{ background: c.color, width: Math.max(2, c.thickness), height: Math.max(2, c.thickness) }} />}
+            {(() => {
+              const outline = c.outline ? '0 0 0 1px rgba(0,0,0,0.7)' : 'none';
+              return (
+                <>
+                  <span className="chp-line" style={{ width: c.thickness, height: len, background: c.color, left: `calc(50% - ${c.thickness / 2}px)`, top: `calc(50% - ${c.gap + len}px)`, boxShadow: outline }} />
+                  <span className="chp-line" style={{ width: c.thickness, height: len, background: c.color, left: `calc(50% - ${c.thickness / 2}px)`, top: `calc(50% + ${c.gap}px)`, boxShadow: outline }} />
+                  <span className="chp-line" style={{ height: c.thickness, width: len, background: c.color, top: `calc(50% - ${c.thickness / 2}px)`, left: `calc(50% - ${c.gap + len}px)`, boxShadow: outline }} />
+                  <span className="chp-line" style={{ height: c.thickness, width: len, background: c.color, top: `calc(50% - ${c.thickness / 2}px)`, left: `calc(50% + ${c.gap}px)`, boxShadow: outline }} />
+                  {c.dot && <span className="chp-dot" style={{ background: c.color, width: Math.max(2, c.thickness), height: Math.max(2, c.thickness), boxShadow: outline }} />}
+                </>
+              );
+            })()}
+          </div>
+          <div className="preset-row">
+            <span className="swatches-label">PRESETS</span>
+            {CROSSHAIR_PRESETS.map((p) => {
+              const active = p.values.length === c.length && p.values.thickness === c.thickness && p.values.gap === c.gap && p.values.dot === c.dot;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`btn btn-ghost btn-sm preset-btn ${active ? 'active' : ''}`}
+                  aria-pressed={active}
+                  onClick={() => {
+                    sfx.click();
+                    setCross({ ...p.values });
+                  }}
+                >
+                  <span>{p.label}</span>
+                </button>
+              );
+            })}
           </div>
           <div className="swatches">
             <span className="swatches-label">COLOR</span>
@@ -330,6 +420,7 @@ export function SettingsScreen({
             <Slider label="Center gap" value={c.gap} min={0} max={16} step={1} onChange={(v) => setCross({ gap: Math.round(v) })} format={(v) => `${Math.round(v)} px`} />
           </div>
           <Toggle label="Center dot" description="Adds a precise dot at the exact aim point." checked={c.dot} onChange={(v) => setCross({ dot: v })} />
+          <Toggle label="Outline" description="Adds a thin dark edge behind every crosshair line and dot. Keeps the crosshair readable on bright walls, flashes and smoke." checked={c.outline} onChange={(v) => setCross({ outline: v })} />
         </section>
 
         <section className="panel-card settings-card">
@@ -378,11 +469,11 @@ export function SettingsScreen({
               { value: 'medium', label: 'MEDIUM' },
               { value: 'high', label: 'HIGH' },
             ]}
-            hint={`Auto picks ${quality.toUpperCase()} on this ${deviceLabel(device).toLowerCase()}. Low caps render resolution, cuts particles and turns off extra lights; medium sits in between; high is full quality.`}
+            hint={`Auto picks ${quality.toUpperCase()} on this ${deviceLabel(device).toLowerCase()}. Low caps render resolution, cuts particles, turns off extra lights and skips shot smoke; medium adds more particles, the camera light and powder smoke; high adds soft sun shadows and HDR bloom glow. Every tier gets environment reflections, contact shadows, light shafts, brass casings and scorch decals.`}
           />
           <Toggle label="Show FPS" description="Shows frame rate and the current quality tier under the mode card during play and in the pause menu." checked={s.showFps} onChange={(v) => setSettings({ showFps: v })} />
           <div className="settings-note">
-            <Icon name="info" size={13} /> Auto quality watches real frame time. If frames stay slow it steps resolution down one tier at a time, and it steps back up when there is headroom. Menus render at 30 FPS to save battery.
+            <Icon name="info" size={13} /> Auto quality watches real frame time. If frames stay slow it steps down one tier at a time (high → medium → low) and it steps back up when there is headroom. Menus render at 30 FPS to save battery.
           </div>
         </section>
 
@@ -396,8 +487,82 @@ export function SettingsScreen({
             <span>Stored in this browser only</span>
           </div>
           <p className="settings-copy">
-            Your profile — settings, XP, unlocks, records and history — lives in LocalStorage. There is no account, no cloud sync and no backend. Clearing browser data removes it.
+            Your profile — settings, XP, unlocks, records and history — lives in LocalStorage. There is no account, no cloud sync and no backend. Clearing browser data removes it. Save a backup file to move your profile to another device or browser.
           </p>
+          <div className="settings-action-row">
+            <button
+              type="button"
+              className="btn btn-secondary btn-md"
+              onMouseEnter={() => sfx.hover()}
+              onClick={() => {
+                sfx.click();
+                exportData();
+              }}
+            >
+              <Icon name="download" size={15} /> <span>EXPORT BACKUP</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-md"
+              onMouseEnter={() => sfx.hover()}
+              onClick={() => {
+                sfx.click();
+                fileRef.current?.click();
+              }}
+            >
+              <Icon name="upload" size={15} /> <span>IMPORT BACKUP</span>
+            </button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept=".json,application/json"
+              className="file-hidden"
+              aria-label="Import VECTOR backup file"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = '';
+                if (f) importData(f);
+              }}
+            />
+          </div>
+          {pendingImport && (
+            <div className="confirm-box">
+              <div className="confirm-text">
+                <strong>Load this backup?</strong>
+                <span>Your current XP, records, skins and settings will be replaced by the backup file. This cannot be undone.</span>
+              </div>
+              <div className="confirm-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-md"
+                  onClick={() => {
+                    sfx.toggle(true);
+                    onReplaceProfile(pendingImport);
+                    setPendingImport(null);
+                    setDataMsg('Backup loaded. Your progress and settings are restored.');
+                  }}
+                >
+                  <span>YES, LOAD BACKUP</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-md"
+                  onClick={() => {
+                    sfx.back();
+                    setPendingImport(null);
+                    setDataMsg('Import cancelled. Nothing was changed.');
+                  }}
+                >
+                  <span>CANCEL</span>
+                </button>
+              </div>
+            </div>
+          )}
+          {dataMsg && !pendingImport && (
+            <div className="settings-note" role="status">
+              <Icon name="info" size={13} /> {dataMsg}
+            </div>
+          )}
           {!confirmReset ? (
             <button
               className="btn btn-danger btn-md"

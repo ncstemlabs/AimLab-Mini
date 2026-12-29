@@ -1,7 +1,14 @@
 import * as THREE from 'three';
 import type { SkinDef, WeaponClass, WeaponId } from './types';
 import { WEAPONS, getSkin } from './config';
-import { makeFlashTexture, type FlashKind } from './textures';
+import { makeFlashTexture, makeMetalDetailTexture, type FlashKind } from './textures';
+
+let metalDetailTex: THREE.Texture | null = null;
+/** Shared brushed-metal detail map (roughness + bump) so every weapon picks up wear and micro-scratches. */
+function metalDetail(): THREE.Texture {
+  if (!metalDetailTex) metalDetailTex = makeMetalDetailTexture();
+  return metalDetailTex;
+}
 
 export interface WeaponModel {
   id: WeaponId;
@@ -36,53 +43,199 @@ function getFlashTex(kind: FlashKind): THREE.Texture {
   return t;
 }
 
+/* Geometry cache: repeated parts (pins, rails, fingers, cuffs) share one BufferGeometry instead of building hundreds of copies at boot. */
+const geoCache = new Map<string, THREE.BufferGeometry>();
+function cachedGeo(key: string, make: () => THREE.BufferGeometry): THREE.BufferGeometry {
+  let geo = geoCache.get(key);
+  if (!geo) {
+    geo = make();
+    geoCache.set(key, geo);
+  }
+  return geo;
+}
+const gk = (n: number) => n.toFixed(4);
+
 function mkBox(w: number, h: number, d: number, mat: THREE.Material, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0): THREE.Mesh {
-  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  const m = new THREE.Mesh(cachedGeo(`box:${gk(w)}:${gk(h)}:${gk(d)}`, () => new THREE.BoxGeometry(w, h, d)), mat);
   m.position.set(x, y, z);
   m.rotation.set(rx, ry, rz);
   return m;
 }
 
 function mkCyl(r: number, len: number, mat: THREE.Material, x = 0, y = 0, z = 0, axis: 'x' | 'y' | 'z' = 'z', seg = 14, r2?: number): THREE.Mesh {
-  const geo = new THREE.CylinderGeometry(r2 ?? r, r, len, seg);
-  if (axis === 'z') geo.rotateX(Math.PI / 2);
-  if (axis === 'x') geo.rotateZ(Math.PI / 2);
+  const top = r2 ?? r;
+  const geo = cachedGeo(`cyl:${gk(r)}:${gk(top)}:${gk(len)}:${seg}:${axis}`, () => {
+    const g = new THREE.CylinderGeometry(top, r, len, seg);
+    if (axis === 'z') g.rotateX(Math.PI / 2);
+    if (axis === 'x') g.rotateZ(Math.PI / 2);
+    return g;
+  });
   const m = new THREE.Mesh(geo, mat);
   m.position.set(x, y, z);
   return m;
 }
 
 function mkSphere(r: number, mat: THREE.Material, x = 0, y = 0, z = 0, seg = 14): THREE.Mesh {
-  const m = new THREE.Mesh(new THREE.SphereGeometry(r, seg, Math.max(8, seg - 4)), mat);
+  const m = new THREE.Mesh(
+    cachedGeo(`sph:${gk(r)}:${seg}`, () => new THREE.SphereGeometry(r, seg, Math.max(8, seg - 4))),
+    mat,
+  );
   m.position.set(x, y, z);
   return m;
 }
 
 /** Open ring in the XY plane (axis along Z). Used for accent rings so the rear stays see-through. */
 function mkTorus(r: number, tube: number, mat: THREE.Material, x = 0, y = 0, z = 0, seg = 24): THREE.Mesh {
-  const m = new THREE.Mesh(new THREE.TorusGeometry(r, tube, 8, seg), mat);
+  const m = new THREE.Mesh(cachedGeo(`tor:${gk(r)}:${gk(tube)}:${seg}`, () => new THREE.TorusGeometry(r, tube, 8, seg)), mat);
   m.position.set(x, y, z);
   return m;
 }
 
 function makeMats(skin: SkinDef) {
+  // Realistic metal: mostly lit by the environment map, with only a faint self-glow so forms stay readable in dark corners.
+  // A shared brushed-metal map drives roughness variation and a subtle bump for wear, smudges and scratches.
+  const detail = metalDetail();
   const body = new THREE.MeshStandardMaterial({
     color: skin.body,
     metalness: skin.metalness,
-    roughness: skin.roughness,
-    envMapIntensity: 0.9,
+    roughness: Math.min(1, skin.roughness * 1.18),
+    roughnessMap: detail,
+    bumpMap: detail,
+    bumpScale: 0.45,
+    envMapIntensity: 1.35,
     emissive: skin.body,
-    emissiveIntensity: 0.45,
+    emissiveIntensity: 0.24,
   });
   const secondary = new THREE.MeshStandardMaterial({
     color: skin.secondary,
-    metalness: Math.min(0.6, skin.metalness),
-    roughness: 0.62,
+    metalness: Math.min(0.7, skin.metalness + 0.1),
+    roughness: 0.6,
+    roughnessMap: detail,
+    bumpMap: detail,
+    bumpScale: 0.35,
+    envMapIntensity: 1.25,
     emissive: skin.secondary,
-    emissiveIntensity: 0.6,
+    emissiveIntensity: 0.34,
   });
   const accent = new THREE.MeshBasicMaterial({ color: skin.accent, toneMapped: false });
   return { body, secondary, accent };
+}
+
+/* ------------------------------------------------------------------ */
+/* Gloved hands (shared materials, built per weapon)                   */
+/* ------------------------------------------------------------------ */
+
+interface GloveMats {
+  core: THREE.MeshStandardMaterial;
+  pad: THREE.MeshStandardMaterial;
+  sleeve: THREE.MeshStandardMaterial;
+}
+let gloveMats: GloveMats | null = null;
+function getGloveMats(): GloveMats {
+  if (!gloveMats) {
+    gloveMats = {
+      core: new THREE.MeshStandardMaterial({ color: 0x0e1219, roughness: 0.9, metalness: 0.04, envMapIntensity: 0.3 }),
+      pad: new THREE.MeshStandardMaterial({ color: 0x19212e, roughness: 0.55, metalness: 0.3, envMapIntensity: 0.65 }),
+      sleeve: new THREE.MeshStandardMaterial({ color: 0x0f141c, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.12 }),
+    };
+  }
+  return gloveMats;
+}
+
+const UP_AXIS = new THREE.Vector3(0, 1, 0);
+
+function mkCapsule(r: number, len: number, mat: THREE.Material, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0, radial = 10): THREE.Mesh {
+  const m = new THREE.Mesh(
+    cachedGeo(`cap:${gk(r)}:${gk(len)}:${radial}`, () => new THREE.CapsuleGeometry(r, len, 3, radial)),
+    mat,
+  );
+  m.position.set(x, y, z);
+  m.rotation.set(rx, ry, rz);
+  return m;
+}
+
+/** Tapered limb between two points (forearm, finger segment). */
+function mkLimb(from: THREE.Vector3, to: THREE.Vector3, rStart: number, rEnd: number, mat: THREE.Material, radial = 10): THREE.Mesh {
+  const dir = new THREE.Vector3().subVectors(to, from);
+  const len = dir.length();
+  const geo = cachedGeo(`limb:${gk(rStart)}:${gk(rEnd)}:${gk(len)}:${radial}`, () => new THREE.CylinderGeometry(rEnd, rStart, len, radial));
+  const m = new THREE.Mesh(geo, mat);
+  m.position.copy(from).addScaledVector(dir, 0.5);
+  m.quaternion.setFromUnitVectors(UP_AXIS, dir.normalize());
+  return m;
+}
+
+/**
+ * Adds tactical gloves to a viewmodel: right hand on the grip with the trigger finger,
+ * left hand cradling the handguard (or the grip on hand cannons).
+ */
+function attachHands(gun: THREE.Group, cls: WeaponClass, accent: THREE.Material): void {
+  const { core, pad, sleeve } = getGloveMats();
+  const cfg: Record<WeaponClass, { gy: number; gz: number; fy: number; fz: number }> = {
+    ar: { gy: -0.07, gz: 0.035, fy: -0.012, fz: -0.34 },
+    smg: { gy: -0.07, gz: 0.035, fy: -0.024, fz: -0.23 },
+    marksman: { gy: -0.075, gz: 0.062, fy: -0.006, fz: -0.32 },
+    sniper: { gy: -0.08, gz: 0.088, fy: -0.006, fz: -0.35 },
+    cannon: { gy: -0.085, gz: 0.068, fy: -0.1, fz: 0.048 },
+  };
+  const { gy, gz, fy, fz } = cfg[cls];
+  const g = new THREE.Group();
+  g.name = 'hands';
+
+  /* ---- right hand (firing hand) ---- */
+  const rh = new THREE.Group();
+  // back of the hand and knuckle guard on the right side of the grip
+  rh.add(mkBox(0.064, 0.1, 0.092, core, 0.048, gy - 0.045, gz + 0.048, 0.26, 0.14, -0.16));
+  rh.add(mkBox(0.03, 0.064, 0.066, pad, 0.078, gy - 0.04, gz + 0.05, 0.26, 0.14, -0.16));
+  // trigger finger reaching forward
+  rh.add(mkLimb(new THREE.Vector3(0.022, gy + 0.04, gz - 0.005), new THREE.Vector3(-0.002, gy + 0.024, gz - 0.082), 0.0135, 0.0115, core, 8));
+  // three fingers wrapped across the front of the grip
+  for (let i = 0; i < 3; i++) {
+    const y = gy - 0.002 - i * 0.026;
+    rh.add(mkCyl(0.0118, 0.064, core, -0.008, y, gz - 0.04 + i * 0.003, 'x', 8));
+    rh.add(mkSphere(0.0122, core, -0.04, y, gz - 0.04 + i * 0.003, 8));
+  }
+  // thumb laid along the left side of the grip
+  rh.add(mkCapsule(0.0128, 0.05, core, -0.039, gy + 0.036, gz + 0.012, 1.2, 0.18, 0));
+  // wrist, cuff and forearm running down and back to the elbow
+  const rWrist = new THREE.Vector3(0.086, gy - 0.078, gz + 0.086);
+  const rElbow = new THREE.Vector3(0.225, gy - 0.36, gz + 0.36);
+  const rDir = new THREE.Vector3().subVectors(rElbow, rWrist).normalize();
+  rh.add(mkLimb(rWrist.clone().addScaledVector(rDir, -0.03), rWrist.clone().addScaledVector(rDir, 0.055), 0.038, 0.041, pad, 12));
+  rh.add(mkLimb(rWrist.clone().addScaledVector(rDir, 0.05), rElbow, 0.038, 0.044, sleeve, 12));
+  // small wrist display strip in the weapon's accent colour
+  rh.add(mkBox(0.02, 0.012, 0.05, accent, 0.1, gy - 0.03, gz + 0.096, 0.42, -0.3, -0.35));
+  g.add(rh);
+
+  /* ---- left hand (support hand) ---- */
+  const lh = new THREE.Group();
+  if (cls === 'cannon') {
+    // two-handed revolver grip: palm cupping under the firing hand, fingers wrapping the front
+    lh.add(mkBox(0.086, 0.05, 0.1, core, -0.012, fy - 0.028, fz + 0.012, 0.3, 0, 0.16));
+    lh.add(mkBox(0.06, 0.016, 0.07, pad, -0.02, fy - 0.052, fz + 0.012, 0.3, 0, 0.16));
+    lh.add(mkCapsule(0.0135, 0.046, core, -0.056, fy - 0.012, fz + 0.034, 1.15, 0, -0.3, 8));
+  } else {
+    // palm under the handguard and thumb on the left side
+    lh.add(mkBox(0.094, 0.05, 0.118, core, -0.012, fy - 0.042, fz, 0.06, 0, 0.14));
+    lh.add(mkBox(0.068, 0.018, 0.074, pad, -0.02, fy - 0.07, fz, 0.06, 0, 0.14));
+    lh.add(mkLimb(new THREE.Vector3(-0.06, fy - 0.024, fz + 0.05), new THREE.Vector3(-0.056, fy + 0.014, fz - 0.038), 0.014, 0.012, core, 8));
+  }
+  // fingers wrapped up the right side of the handguard (shared by both styles)
+  for (let i = 0; i < 4; i++) {
+    const z = fz + 0.04 - i * 0.026;
+    const yBase = cls === 'cannon' ? fy - 0.04 : fy - 0.03;
+    lh.add(mkCyl(0.0116, 0.104, core, 0.004, yBase, z, 'x', 8));
+    lh.add(mkCapsule(0.0114, 0.034, core, 0.056, yBase + 0.02, z, 0, 0, -0.2, 8));
+  }
+  // left wrist, cuff and forearm
+  const lWrist = cls === 'cannon' ? new THREE.Vector3(-0.092, fy - 0.072, fz + 0.078) : new THREE.Vector3(-0.088, fy - 0.082, fz + 0.034);
+  const lElbow = new THREE.Vector3(-0.37, fy - 0.42, fz + 0.19);
+  const lDir = new THREE.Vector3().subVectors(lElbow, lWrist).normalize();
+  lh.add(mkLimb(lWrist.clone().addScaledVector(lDir, -0.03), lWrist.clone().addScaledVector(lDir, 0.055), 0.036, 0.039, pad, 12));
+  lh.add(mkLimb(lWrist.clone().addScaledVector(lDir, 0.05), lElbow, 0.036, 0.042, sleeve, 12));
+  g.add(lh);
+
+  gun.add(g);
 }
 
 function buildFlash(parent: THREE.Object3D, pos: THREE.Vector3, kind: FlashKind, color: number, w: number, h: number, light: number, time: number, doublePlane = false) {
@@ -128,6 +281,18 @@ function buildLumen(mats: ReturnType<typeof makeMats>): { group: THREE.Group; pa
   g.add(mkBox(0.006, 0.014, 0.2, accent, 0.039, 0.058, -0.43));
   g.add(mkBox(0.006, 0.014, 0.2, accent, -0.039, 0.058, -0.43));
   g.add(mkBox(0.078, 0.012, 0.06, accent, 0, 0.088, -0.17));
+  // top rail with slot cut-outs and a side ejection port for extra silhouette detail
+  g.add(mkBox(0.032, 0.012, 0.34, body, 0, 0.127, -0.25));
+  for (let i = 0; i < 5; i++) g.add(mkBox(0.036, 0.008, 0.022, secondary, 0, 0.129, -0.12 - i * 0.055));
+  g.add(mkBox(0.01, 0.034, 0.085, body, 0.0385, 0.07, -0.125));
+  g.add(mkBox(0.01, 0.012, 0.06, accent, 0.0405, 0.092, -0.125));
+  // rear receiver plate and sling loop
+  g.add(mkBox(0.066, 0.072, 0.03, secondary, 0, 0.03, 0.115));
+  g.add(mkTorus(0.016, 0.004, secondary, 0.045, 0.045, 0.13, 12));
+  // angled handguard vent slots
+  for (const sx of [-1, 1]) {
+    for (let i = 0; i < 3; i++) g.add(mkBox(0.005, 0.018, 0.052, body, sx * 0.037, 0.024, -0.35 - i * 0.075, 0.0, 0, sx * 0.25));
+  }
   g.add(mkCyl(0.016, 0.28, secondary, 0, 0.055, -0.67, 'z', 12));
   g.add(mkCyl(0.026, 0.075, body, 0, 0.055, -0.8, 'z', 12));
   g.add(mkCyl(0.0285, 0.012, accent, 0, 0.055, -0.838, 'z', 12));
@@ -458,6 +623,7 @@ export function buildWeaponModel(id: WeaponId, skinId: string): WeaponModel {
   const mats = makeMats(skin);
   const built = CLASS_BUILDERS[cls](mats);
   applyVariantKit(built, mats, cls, variant);
+  attachHands(built.group, cls, mats.accent);
 
   const group = new THREE.Group();
   group.add(built.group);
@@ -523,10 +689,11 @@ export function applySkinToModel(model: WeaponModel, weapon: WeaponId, skinId: s
   model.mats.body.color.setHex(skin.body);
   model.mats.body.emissive.setHex(skin.body);
   model.mats.body.metalness = skin.metalness;
-  model.mats.body.roughness = skin.roughness;
+  model.mats.body.roughness = Math.min(1, skin.roughness * 1.18);
   model.mats.secondary.color.setHex(skin.secondary);
   model.mats.secondary.emissive.setHex(skin.secondary);
-  model.mats.secondary.metalness = Math.min(0.6, skin.metalness);
+  model.mats.secondary.metalness = Math.min(0.7, skin.metalness + 0.1);
+  model.mats.secondary.roughness = 0.6;
   model.mats.accent.color.setHex(skin.accent);
 }
 
