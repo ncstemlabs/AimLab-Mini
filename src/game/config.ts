@@ -28,7 +28,7 @@ export const easeInOutQuad = (t: number) => {
 export const rand = (min: number, max: number) => min + Math.random() * (max - min);
 export const pick = <T,>(arr: T[]): T => arr[Math.floor(Math.random() * arr.length)];
 
-export const MODE_ORDER: ModeId[] = ['volley', 'precision', 'tracking', 'reaction', 'flick', 'arena'];
+export const MODE_ORDER: ModeId[] = ['volley', 'precision', 'tracking', 'reaction', 'flick', 'arena', 'gauntlet', 'duel'];
 
 export const MODES: Record<ModeId, ModeDef> = {
   volley: {
@@ -102,6 +102,30 @@ export const MODES: Record<ModeId, ModeDef> = {
     tips: ['Bots regenerate health when left alive', 'Bots telegraph shots: strafe or jump to dodge', 'Headshots deal bonus damage'],
     expectedKpm: 14,
     expectedCombo: 7,
+  },
+  gauntlet: {
+    id: 'gauntlet',
+    name: 'Gauntlet',
+    tagline: 'Timed waves. Hunters that fight back.',
+    description:
+      'Survive escalating waves of hunter bots. They sprint, slide, crouch and fire in bursts. Waves 1 to 3 send one hunter, waves 4 to 8 send two, and later waves send even more. Fallen hunters drop health and spare ammo. Clear a wave to earn bonus score and a small patch-up.',
+    duration: 150,
+    accent: '#ff8a3d',
+    tips: ['Walk over dropped health packs and ammo boxes to collect them', 'Hunters slide when shot: lead your aim low', 'Reloads use spare mags. Pick up ammo boxes to restock'],
+    expectedKpm: 10,
+    expectedCombo: 8,
+  },
+  duel: {
+    id: 'duel',
+    name: 'Duel',
+    tagline: 'One warden. Every stage hits harder.',
+    description:
+      'Face a single elite warden one on one. Each stage it returns with more health, more speed and tighter bursts. Read its slides and crouches, and grab the health and ammo it drops between stages.',
+    duration: 90,
+    accent: '#b47bff',
+    tips: ['The warden drops a health pack and an ammo box on every defeat', 'Each new stage adds health, speed and damage', 'Aim at the low head when it crouches or slides'],
+    expectedKpm: 5,
+    expectedCombo: 6,
   },
 };
 
@@ -371,6 +395,7 @@ export const DEFAULT_SETTINGS: Settings = {
   vibration: true,
   showFps: false,
   skipCountdown: false,
+  adsToggle: false,
   keybinds: { ...DEFAULT_KEYBINDS } as Keybinds,
 };
 

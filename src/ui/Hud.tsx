@@ -23,8 +23,20 @@ export function Hud({
   const infinite = hud.infiniteAmmo;
   const lowAmmo = !infinite && hud.ammo <= Math.max(1, Math.ceil(hud.magSize * 0.2));
   const showCombo = hud.combo >= 2;
-  const showVitals = hud.mode === 'arena';
+  const waveMode = hud.mode === 'gauntlet' || hud.mode === 'duel';
+  const showVitals = hud.mode === 'arena' || waveMode;
   const downed = showVitals && hud.downSeconds > 0;
+  const duel = hud.mode === 'duel';
+  const wavePre = hud.phase === 'awaiting' || hud.phase === 'countdown';
+  // Stays live while paused mid-wave so the chip keeps showing hunters left instead of a pre-wave label.
+  const waveLive = waveMode && !wavePre && hud.wave !== undefined && (hud.waveBreak ?? 0) <= 0;
+  const vitalsNote =
+    hud.mode === 'gauntlet'
+      ? 'Hunters slide, crouch and drop health and ammo. Walk over drops to collect them.'
+      : duel
+        ? 'The warden grows stronger each stage and drops health and ammo. Walk over drops to collect them.'
+        : 'Bots regen HP if left alive. A glowing muzzle means a shot is coming.';
+  const lowReserve = waveMode && (hud.reserve ?? 0) <= 1;
   const healthPct = hud.maxHealth > 0 ? Math.max(0, Math.min(100, (hud.health / hud.maxHealth) * 100)) : 0;
   const lowHealth = showVitals && !downed && hud.health <= hud.maxHealth * 0.35;
   // Slots show the weapons you can switch between right now: the four in your class (or the fixed loadout).
@@ -67,6 +79,23 @@ export function Hud({
         </div>
       </div>
 
+      {waveMode && hud.wave !== undefined && (
+        <div className={`hud-wave ${waveLive ? '' : 'break'} ${duel ? 'boss' : ''}`}>
+          <div className="hud-wave-title">
+            {duel ? 'STAGE' : 'WAVE'} {hud.wave}
+          </div>
+          <div className="hud-wave-sub">
+            {wavePre
+              ? 'GET READY'
+              : waveLive
+                ? duel
+                  ? `WARDEN ACTIVE · ${hud.waveEnemies ?? 0} LEFT`
+                  : `HUNTERS LEFT ${hud.waveEnemies ?? 0} / ${hud.waveTotal ?? 1}`
+                : `${duel ? 'NEXT STAGE' : 'NEXT WAVE'} IN ${Math.max(0, hud.waveBreak ?? 0).toFixed(1)}s`}
+          </div>
+        </div>
+      )}
+
       {settings?.showFps && (
         <div className="hud-perf">
           {Math.round(hud.fps)} FPS · {hud.quality.toUpperCase()}
@@ -85,7 +114,7 @@ export function Hud({
           <div className="hud-vitals-bar">
             <div style={{ width: `${downed ? 0 : healthPct}%` }} />
           </div>
-          <div className="hud-vitals-note">Bots regen HP if left alive. A glowing muzzle means a shot is coming.</div>
+          <div className="hud-vitals-note">{vitalsNote}</div>
         </div>
       )}
 
@@ -205,6 +234,12 @@ export function Hud({
               <span className={`ammo-mag ${lowAmmo ? 'low' : ''} ${infinite ? 'infinite' : ''}`}>{infinite ? '∞' : hud.ammo}</span>
               <span className="ammo-res">{infinite ? 'AMMO' : `/ ${hud.magSize}`}</span>
             </div>
+            {waveMode && hud.reserve !== undefined && (
+              <div className={`hud-reserve ${lowReserve ? 'low' : ''}`}>
+                <span>SPARE MAGS</span>
+                <b>{hud.reserve}</b>
+              </div>
+            )}
             <div className="hud-weapon-info">
               <div className="hud-wname" key={hud.weapon}>
                 {hud.weaponName}
@@ -220,7 +255,7 @@ export function Hud({
               <div className="hud-reload-bar">
                 <div style={{ width: `${Math.round(hud.reloadProgress * 100)}%` }} />
               </div>
-              <span>RELOADING</span>
+              <span>{waveMode && (hud.reserve ?? 0) === 0 ? 'SLOW RELOAD · NO SPARE MAGS' : 'RELOADING'}</span>
             </div>
           )}
           {!infinite && !hud.reloading && hud.ammo === 0 && (

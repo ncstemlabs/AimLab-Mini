@@ -427,7 +427,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     adsMoveMult: 0.55,
     kickBack: 0.09,
     shake: 0.75,
-    scoped: false,
+    scoped: true,
     stats: { damage: 82, fireRate: 36, accuracy: 86, control: 48, mobility: 62 },
     bestFor: ['precision', 'arena'],
     skins: makeSkins('Stealth', { body: 0x1d2229, secondary: 0x0c0e12, accent: 0x6aa9ff, metalness: 0.78, roughness: 0.38 }, [
@@ -463,7 +463,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     adsMoveMult: 0.6,
     kickBack: 0.07,
     shake: 0.58,
-    scoped: false,
+    scoped: true,
     stats: { damage: 72, fireRate: 46, accuracy: 79, control: 60, mobility: 68 },
     bestFor: ['precision', 'reaction'],
     skins: makeSkins('Dune', { body: 0x3a3226, secondary: 0x16120b, accent: 0xffd36b, metalness: 0.6, roughness: 0.42 }, [
@@ -498,7 +498,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     adsMoveMult: 0.52,
     kickBack: 0.105,
     shake: 0.88,
-    scoped: false,
+    scoped: true,
     stats: { damage: 90, fireRate: 32, accuracy: 82, control: 42, mobility: 58 },
     bestFor: ['precision', 'arena'],
     skins: makeSkins('Iron', { body: 0x262b33, secondary: 0x0e1116, accent: 0xdbe7f7, metalness: 0.8, roughness: 0.34 }, [
@@ -533,7 +533,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     adsMoveMult: 0.62,
     kickBack: 0.062,
     shake: 0.5,
-    scoped: false,
+    scoped: true,
     stats: { damage: 68, fireRate: 48, accuracy: 91, control: 66, mobility: 72 },
     bestFor: ['precision', 'flick'],
     skins: makeSkins('Paper', { body: 0xb9b3a4, secondary: 0x27261f, accent: SIGNAL, metalness: 0.35, roughness: 0.46 }, [

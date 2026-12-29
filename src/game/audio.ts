@@ -472,6 +472,39 @@ class AudioEngine {
     this.noiseBurst(t, 0.4, 0.22, { type: 'lowpass', freq: 380, freqEnd: 120 });
   }
 
+  /** Pickup collected. Health plays a rising two-note chime, ammo a crisp double click. */
+  pickup(health: boolean): void {
+    if (!this.ctx) return;
+    const t = this.now;
+    if (health) {
+      this.tone(t, 'sine', 660, 660, 0.1, 0.13, this.weaponsBus, 0.004);
+      this.tone(t + 0.08, 'sine', 990, 990, 0.16, 0.13, this.weaponsBus, 0.004);
+      this.tone(t + 0.08, 'triangle', 1320, 1320, 0.14, 0.05, this.weaponsBus, 0.004);
+    } else {
+      this.tone(t, 'square', 420, 300, 0.045, 0.1, this.weaponsBus, 0.002);
+      this.noiseBurst(t, 0.04, 0.16, { type: 'bandpass', freq: 2400, q: 3, attack: 0.001 });
+      this.tone(t + 0.07, 'square', 520, 380, 0.05, 0.1, this.weaponsBus, 0.002);
+    }
+  }
+
+  /** Short alert horn when a wave or stage begins. */
+  waveStart(big: boolean): void {
+    if (!this.ctx) return;
+    const t = this.now;
+    this.tone(t, 'sawtooth', big ? 164 : 196, big ? 164 : 196, 0.34, 0.11, this.uiBus, 0.03);
+    this.tone(t, 'sine', big ? 82 : 98, big ? 82 : 98, 0.42, 0.2, this.uiBus, 0.04);
+    this.tone(t + 0.2, 'triangle', big ? 246 : 294, big ? 246 : 294, 0.32, 0.09, this.uiBus, 0.02);
+  }
+
+  /** Bright stinger when a wave or stage is cleared. */
+  waveClear(): void {
+    if (!this.ctx) return;
+    const t = this.now;
+    [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
+      this.tone(t + i * 0.07, 'triangle', f, f, 0.24, 0.11, this.uiBus, 0.006);
+    });
+  }
+
   /* ------------------------- UI ------------------------- */
 
   uiHover(): void {

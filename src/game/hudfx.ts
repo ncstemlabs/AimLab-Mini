@@ -15,6 +15,9 @@ export class HudFX {
   private countdownEl: HTMLDivElement;
   private countdownSub: HTMLDivElement;
   private hurtEl: HTMLDivElement;
+  private hurtDirEl: HTMLDivElement;
+  private bannerEl: HTMLDivElement;
+  private bannerTimeout = 0;
   private hmTimeout = 0;
   private missTimeout = 0;
   private hurtTimeout = 0;
@@ -25,17 +28,24 @@ export class HudFX {
     this.layer.className = 'fx-layer fx-hidden';
     this.layer.innerHTML = `
       <div class="hurt-flash"></div>
+      <div class="hurt-dirs"></div>
       <div class="scope" aria-hidden="true">
-        <div class="scope-mask"></div>
-        <div class="scope-reticle">
-          <i class="s-h"></i><i class="s-v"></i>
-          <i class="s-post s-post-l"></i><i class="s-post s-post-r"></i>
-          <i class="s-post s-post-t"></i><i class="s-post s-post-b"></i>
-          <b class="s-dot"></b>
-          <i class="s-tick s-tick-1"></i><i class="s-tick s-tick-2"></i><i class="s-tick s-tick-3"></i><i class="s-tick s-tick-4"></i>
+        <div class="scope-vignette"></div>
+        <div class="scope-lens">
+          <div class="scope-glass"></div>
+          <div class="scope-reticle">
+            <i class="s-h"></i><i class="s-v"></i>
+            <i class="s-post s-post-l"></i><i class="s-post s-post-r"></i>
+            <i class="s-post s-post-t"></i><i class="s-post s-post-b"></i>
+            <i class="s-tick s-tick-1"></i><i class="s-tick s-tick-2"></i><i class="s-tick s-tick-3"></i><i class="s-tick s-tick-4"></i>
+            <i class="s-tick s-tick-5"></i><i class="s-tick s-tick-6"></i><i class="s-tick s-tick-7"></i><i class="s-tick s-tick-8"></i>
+            <b class="s-dot"></b>
+          </div>
+          <div class="scope-glare"></div>
+          <div class="scope-ring"></div>
         </div>
-        <div class="scope-glare"></div>
       </div>
+      <div class="wave-banner"><span class="wb-title"></span><span class="wb-sub"></span></div>
       <div class="ch">
         <i class="ch-line ch-t"></i>
         <i class="ch-line ch-b"></i>
@@ -58,12 +68,15 @@ export class HudFX {
     this.countdownEl = this.layer.querySelector('.countdown') as HTMLDivElement;
     this.countdownSub = this.layer.querySelector('.cd-sub') as HTMLDivElement;
     this.hurtEl = this.layer.querySelector('.hurt-flash') as HTMLDivElement;
+    this.hurtDirEl = this.layer.querySelector('.hurt-dirs') as HTMLDivElement;
+    this.bannerEl = this.layer.querySelector('.wave-banner') as HTMLDivElement;
   }
 
   destroy(): void {
     window.clearTimeout(this.hmTimeout);
     window.clearTimeout(this.missTimeout);
     window.clearTimeout(this.hurtTimeout);
+    window.clearTimeout(this.bannerTimeout);
     this.layer.remove();
   }
 
@@ -71,18 +84,44 @@ export class HudFX {
     this.layer.classList.toggle('fx-hidden', !active);
     if (!active) {
       this.scope.classList.remove('on');
+      this.ch.classList.remove('scope-hidden');
       this.hurtEl.classList.remove('show');
+      this.hurtDirEl.replaceChildren();
+      this.bannerEl.classList.remove('show');
       this.setCountdown(null);
     }
   }
 
-  /** Red edge flash when the player takes damage. */
-  hurt(): void {
+  /** Red edge flash when the player takes damage; angleDeg points to the shooter (0 = straight ahead, clockwise). */
+  hurt(angleDeg?: number): void {
     this.hurtEl.classList.remove('show');
     void this.hurtEl.offsetWidth;
     this.hurtEl.classList.add('show');
     window.clearTimeout(this.hurtTimeout);
     this.hurtTimeout = window.setTimeout(() => this.hurtEl.classList.remove('show'), 520);
+    if (angleDeg !== undefined) {
+      while (this.hurtDirEl.children.length >= 3) this.hurtDirEl.firstElementChild?.remove();
+      const mark = document.createElement('div');
+      mark.className = 'hurt-dir';
+      mark.style.setProperty('--rot', `${angleDeg.toFixed(1)}deg`);
+      const arc = document.createElement('i');
+      mark.appendChild(arc);
+      this.hurtDirEl.appendChild(mark);
+      window.setTimeout(() => mark.remove(), 950);
+    }
+  }
+
+  /** Center-screen wave / stage announcement. */
+  showBanner(title: string, sub: string, tone: 'wave' | 'warn' | 'boss' | 'clear' = 'wave'): void {
+    const t = this.bannerEl.querySelector('.wb-title') as HTMLSpanElement;
+    const s = this.bannerEl.querySelector('.wb-sub') as HTMLSpanElement;
+    t.textContent = title;
+    s.textContent = sub;
+    this.bannerEl.className = `wave-banner tone-${tone}`;
+    void this.bannerEl.offsetWidth;
+    this.bannerEl.classList.add('show');
+    window.clearTimeout(this.bannerTimeout);
+    this.bannerTimeout = window.setTimeout(() => this.bannerEl.classList.remove('show'), 1900);
   }
 
   applySettings(s: Settings): void {
@@ -101,6 +140,7 @@ export class HudFX {
 
   showScope(on: boolean): void {
     this.scope.classList.toggle('on', on);
+    // Hides the HUD crosshair lines, dot and miss marker. The hit marker and kill ring stay visible.
     this.ch.classList.toggle('scope-hidden', on);
   }
 

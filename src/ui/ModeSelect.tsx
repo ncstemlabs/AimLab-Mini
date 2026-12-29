@@ -16,7 +16,7 @@ export function ModeSelect({ profile, onSelectMode, onStart }: { profile: Profil
         <div>
           <div className="eyebrow">TRAINING MODES</div>
           <h1 className="screen-title">Pick your drill</h1>
-          <p className="screen-sub">Six focused routines. Every one tracks accuracy, headshots, combo and speed.</p>
+          <p className="screen-sub">Eight routines: pure aim drills, Arena combat, and two wave modes against hunting bots. Every run tracks accuracy, headshots, combo and speed.</p>
         </div>
         <div className="mode-summary-chip">
           <span>{fixed ? 'FIXED LOADOUT' : 'LOADOUT'}</span>

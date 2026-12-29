@@ -729,7 +729,7 @@
 }
 
 .toasts {
-  top: 98px;
+  top: 142px;
   left: 50%;
   right: auto;
   bottom: auto;
@@ -821,29 +821,55 @@
   text-shadow: 0 10px 60px rgba(0, 0, 0, 0.6), 0 0 64px rgba(77, 163, 255, 0.8);
 }
 
-/* Sniper scope */
+/* Scope (sniper + marksman). The lens is clear glass: you always see the real zoomed scene.
+   Soft dark surround outside the lens, bright duplex reticle with dark edges, red center dot.
+   The dot sits on the camera axis, which is the exact bullet path while scoped. */
 .scope {
   position: absolute;
   inset: 0;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.09s linear;
-  --sr: calc(min(88vh, 88vw) / 2);
+  transition: opacity 0.08s linear;
+  --sr: calc(min(90vh, 90vw) / 2);
+  --ret: rgba(240, 246, 255, 0.96);
+  --ret-line: rgba(230, 240, 255, 0.7);
+  --ret-shadow: 0 0 0 1px rgba(0, 0, 0, 0.7), 0 0 3px rgba(0, 0, 0, 0.6);
 }
 .scope.on {
   opacity: 1;
 }
-.scope-mask {
+/* Dark surround outside the lens: translucent at the rim so you still sense motion, near solid far out. */
+.scope-vignette {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    circle var(--sr) at 50% 50%,
+    rgba(2, 5, 9, 0) 0%,
+    rgba(2, 5, 9, 0) 78%,
+    rgba(2, 5, 9, 0.32) 91%,
+    rgba(2, 5, 9, 0.72) 98%,
+    rgba(2, 5, 9, 0.9) 100%
+  );
+}
+/* The lens is transparent end to end: only glass sheen, vignette and reticle sit on top of the scene. */
+.scope-lens {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: min(88vh, 88vw);
-  height: min(88vh, 88vw);
+  width: calc(var(--sr) * 2);
+  height: calc(var(--sr) * 2);
   transform: translate(-50%, -50%);
   border-radius: 50%;
-  background: radial-gradient(circle at 50% 46%, rgba(130, 175, 255, 0.05) 0%, rgba(10, 14, 22, 0) 62%);
-  box-shadow: 0 0 0 200vmax #020306, inset 0 0 70px 28px rgba(0, 0, 0, 0.88),
-    inset 0 0 0 2px rgba(160, 200, 255, 0.16);
+  overflow: hidden;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.8), 0 0 28px 10px rgba(0, 0, 0, 0.5);
+}
+.scope-glass {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 50% 50%, rgba(120, 180, 255, 0) 0%, rgba(120, 180, 255, 0) 64%, rgba(10, 22, 40, 0.14) 88%, rgba(4, 10, 18, 0.4) 100%),
+    linear-gradient(118deg, transparent 34%, rgba(190, 220, 255, 0.055) 41%, transparent 48%);
 }
 .scope-reticle {
   position: absolute;
@@ -852,10 +878,12 @@
   width: 0;
   height: 0;
 }
+/* Thin crosshair: light line with a dark edge so it reads on bright and dark scenes. */
 .s-h,
 .s-v {
   position: absolute;
-  background: rgba(4, 6, 10, 0.92);
+  background: var(--ret-line);
+  box-shadow: var(--ret-shadow);
 }
 .s-h {
   left: calc(var(--sr) * -1);
@@ -869,77 +897,121 @@
   width: 1.5px;
   height: calc(var(--sr) * 2);
 }
+/* Thick duplex posts from the lens edge toward the center. */
 .s-post {
   position: absolute;
-  background: #04060a;
+  background: var(--ret);
+  box-shadow: 0 0 0 1.3px rgba(0, 0, 0, 0.72);
 }
 .s-post-l {
-  right: 26px;
-  top: -2.5px;
-  width: calc(var(--sr) - 26px);
-  height: 5px;
-  border-radius: 2px 0 0 2px;
+  right: 30px;
+  top: -3px;
+  width: calc(var(--sr) - 30px);
+  height: 6px;
+  border-radius: 3px 0 0 3px;
 }
 .s-post-r {
-  left: 26px;
-  top: -2.5px;
-  width: calc(var(--sr) - 26px);
-  height: 5px;
-  border-radius: 0 2px 2px 0;
+  left: 30px;
+  top: -3px;
+  width: calc(var(--sr) - 30px);
+  height: 6px;
+  border-radius: 0 3px 3px 0;
 }
 .s-post-t {
-  bottom: 26px;
-  left: -2.5px;
-  width: 5px;
-  height: calc(var(--sr) - 26px);
-  border-radius: 2px 2px 0 0;
+  bottom: 30px;
+  left: -3px;
+  width: 6px;
+  height: calc(var(--sr) - 30px);
+  border-radius: 3px 3px 0 0;
 }
 .s-post-b {
-  top: 26px;
-  left: -2.5px;
-  width: 5px;
-  height: calc(var(--sr) - 26px);
-  border-radius: 0 0 2px 2px;
+  top: 30px;
+  left: -3px;
+  width: 6px;
+  height: calc(var(--sr) - 30px);
+  border-radius: 0 0 3px 3px;
 }
+/* Bright red center dot: the exact impact point. */
 .s-dot {
   position: absolute;
-  left: -2.5px;
-  top: -2.5px;
-  width: 5px;
-  height: 5px;
+  left: -3px;
+  top: -3px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: #ff5a4a;
-  box-shadow: 0 0 7px rgba(255, 90, 74, 0.85);
+  background: #ff4b3a;
+  box-shadow: 0 0 0 1.2px rgba(0, 0, 0, 0.75), 0 0 9px rgba(255, 80, 60, 0.95);
 }
+/* Mil ticks along both axes. */
 .s-tick {
   position: absolute;
-  width: 2px;
-  height: 9px;
-  background: rgba(4, 6, 10, 0.9);
-  top: 4px;
+  background: var(--ret);
+  box-shadow: var(--ret-shadow);
 }
 .s-tick-1 {
-  left: 38px;
+  left: 46px;
+  top: -6px;
+  width: 2px;
+  height: 12px;
 }
 .s-tick-2 {
-  left: 78px;
+  left: 88px;
+  top: -6px;
+  width: 2px;
+  height: 12px;
 }
 .s-tick-3 {
-  left: -40px;
+  right: 46px;
+  top: -6px;
+  width: 2px;
+  height: 12px;
 }
 .s-tick-4 {
-  left: -80px;
+  right: 88px;
+  top: -6px;
+  width: 2px;
+  height: 12px;
+}
+.s-tick-5 {
+  top: 46px;
+  left: -6px;
+  width: 12px;
+  height: 2px;
+}
+.s-tick-6 {
+  top: 88px;
+  left: -6px;
+  width: 12px;
+  height: 2px;
+}
+.s-tick-7 {
+  bottom: 46px;
+  left: -6px;
+  width: 12px;
+  height: 2px;
+}
+.s-tick-8 {
+  bottom: 88px;
+  left: -6px;
+  width: 12px;
+  height: 2px;
 }
 .scope-glare {
   position: absolute;
-  left: 50%;
-  top: 50%;
-  width: min(88vh, 88vw);
-  height: min(88vh, 88vw);
-  transform: translate(-50%, -50%);
+  inset: 0;
   border-radius: 50%;
-  background: radial-gradient(circle at 30% 24%, rgba(170, 205, 255, 0.11) 0%, transparent 44%);
-  box-shadow: inset 0 0 0 3px #0b0f15, inset 0 0 0 4px rgba(170, 200, 255, 0.14);
+  background:
+    radial-gradient(circle at 27% 20%, rgba(190, 222, 255, 0.17) 0%, rgba(190, 222, 255, 0.05) 13%, transparent 30%),
+    radial-gradient(circle at 76% 82%, rgba(140, 190, 255, 0.07) 0%, transparent 26%);
+}
+.scope-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  box-shadow:
+    inset 0 0 0 9px rgba(3, 6, 10, 0.94),
+    inset 0 0 0 11px rgba(150, 190, 240, 0.22),
+    inset 0 0 34px 8px rgba(0, 0, 0, 0.42);
 }
 
 /* ---------------- Lock overlay ---------------- */
@@ -1301,5 +1373,217 @@
   }
   100% {
     opacity: 0;
+  }
+}
+
+/* ---------------- Directional hurt marker ---------------- */
+
+.hurt-dirs {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.hurt-dir {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  transform: rotate(var(--rot, 0deg));
+  animation: hurtDir 0.95s ease-out both;
+}
+.hurt-dir i {
+  position: absolute;
+  left: -32px;
+  top: -174px;
+  width: 64px;
+  height: 12px;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #ffc0ae 0%, #ff5c40 42%, rgba(255, 90, 64, 0) 100%);
+  filter: drop-shadow(0 0 12px rgba(255, 72, 50, 0.9));
+}
+@keyframes hurtDir {
+  0% {
+    opacity: 0;
+    transform: rotate(var(--rot, 0deg)) scale(1.28);
+  }
+  12% {
+    opacity: 1;
+    transform: rotate(var(--rot, 0deg)) scale(1);
+  }
+  68% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: rotate(var(--rot, 0deg)) scale(0.95);
+  }
+}
+
+/* ---------------- Wave banner + wave HUD ---------------- */
+
+.wave-banner {
+  position: absolute;
+  left: 50%;
+  top: 22%;
+  transform: translate(-50%, -8px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  width: max-content;
+  max-width: 94vw;
+  padding: 12px 64px 13px;
+  opacity: 0;
+  pointer-events: none;
+  text-align: center;
+  background: linear-gradient(90deg, rgba(6, 9, 14, 0) 0%, rgba(6, 9, 14, 0.7) 18%, rgba(6, 9, 14, 0.7) 82%, rgba(6, 9, 14, 0) 100%);
+  --wb: #ff9a52;
+  z-index: 2;
+}
+.wave-banner.show {
+  animation: bannerIn 1.9s cubic-bezier(0.2, 0.85, 0.25, 1) both;
+}
+.wb-title {
+  font-size: clamp(30px, 4.6vw, 52px);
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  line-height: 1;
+  color: #fff;
+  text-shadow: 0 4px 26px rgba(0, 0, 0, 0.75), 0 0 24px var(--wb);
+}
+.wb-sub {
+  font: 700 11.5px/1.25 var(--mono);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--wb);
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.85);
+  white-space: nowrap;
+}
+.wave-banner.tone-warn {
+  --wb: #ff6746;
+}
+.wave-banner.tone-boss {
+  --wb: #c99aff;
+}
+.wave-banner.tone-clear {
+  --wb: #7af0b4;
+}
+@keyframes bannerIn {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 8px) scale(0.92);
+  }
+  11% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1.04);
+  }
+  19% {
+    transform: translate(-50%, 0) scale(1);
+  }
+  82% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -8px) scale(1.02);
+  }
+}
+
+.hud-wave {
+  position: absolute;
+  left: 50%;
+  top: 86px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 6px 16px 7px;
+  border-radius: 10px;
+  background: rgba(7, 10, 15, 0.8);
+  border: 1px solid rgba(255, 138, 61, 0.38);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.hud-wave-title {
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  line-height: 1.05;
+  color: #fff;
+}
+.hud-wave-sub {
+  font: 700 9.5px/1.1 var(--mono);
+  letter-spacing: 0.14em;
+  color: #ffb27a;
+}
+.hud-wave.break {
+  border-color: rgba(255, 255, 255, 0.16);
+}
+.hud-wave.break .hud-wave-title {
+  color: #cfdcec;
+}
+.hud-wave.break .hud-wave-sub {
+  color: #9fd0ff;
+}
+.hud-wave.boss {
+  border-color: rgba(194, 139, 255, 0.46);
+}
+.hud-wave.boss .hud-wave-sub {
+  color: #d6b8ff;
+}
+
+/* Spare magazine counter (wave modes) */
+.hud-reserve {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 10px 3px 12px;
+  border-left: 1px solid rgba(255, 255, 255, 0.14);
+  line-height: 1;
+}
+.hud-reserve span {
+  font: 700 8.5px/1 var(--mono);
+  letter-spacing: 0.12em;
+  color: #9aa9bd;
+}
+.hud-reserve b {
+  font-size: 19px;
+  font-weight: 750;
+  color: #ffd08a;
+}
+.hud-reserve.low b {
+  color: #ff8a78;
+}
+.hud-reserve.low span {
+  color: #ff9a8c;
+}
+
+@media (max-width: 760px) {
+  .wave-banner {
+    top: 18%;
+    padding: 10px 36px 11px;
+  }
+  .wb-sub {
+    white-space: normal;
+    font-size: 10px;
+  }
+  .hud-wave {
+    top: 72px;
+    padding: 5px 12px 6px;
+  }
+  .hud-wave-title {
+    font-size: 13px;
+  }
+  .hud-wave-sub {
+    font-size: 8.5px;
+  }
+  .toasts {
+    top: 126px;
   }
 }

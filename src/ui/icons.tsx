@@ -222,6 +222,20 @@ const PATHS: Record<string, JSX.Element> = {
       <path d="M15.5 8.5V6a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2" />
     </>
   ),
+  hunter: (
+    <>
+      <path d="M6.5 11.2a5.5 5.5 0 0 1 11 0v3L15.7 16v3H8.3v-3l-1.8-1.8z" />
+      <path d="M9.1 11.6h2M12.9 11.6h2" />
+      <path d="M10.2 15.4h3.6M10.5 19v-1.9M13.5 19v-1.9" />
+    </>
+  ),
+  duel: (
+    <>
+      <path d="M14.5 17.5 3 6V3h3l11.5 11.5" />
+      <path d="M13 19l6-6M16 16l4 4M19 21l2-2M14.5 6.5 18 3h3v3l-3.5 3.5" />
+      <path d="M5 14l4 4M7 17l-3 3M3 19l2 2" />
+    </>
+  ),
 };
 
 const FILLED: Record<string, boolean> = { play: true };
@@ -248,7 +262,7 @@ export function Icon({ name, size = 20, className, style, strokeWidth = 1.7 }: {
 }
 
 export function ModeIcon({ mode, size = 22, className }: { mode: string; size?: number; className?: string }) {
-  const map: Record<string, string> = { volley: 'grid', precision: 'precision', tracking: 'tracking', reaction: 'reaction', flick: 'flick', arena: 'bot' };
+  const map: Record<string, string> = { volley: 'grid', precision: 'precision', tracking: 'tracking', reaction: 'reaction', flick: 'flick', arena: 'bot', gauntlet: 'hunter', duel: 'duel' };
   return <Icon name={map[mode] ?? 'target'} size={size} className={className} />;
 }
 

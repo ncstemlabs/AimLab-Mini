@@ -269,6 +269,12 @@ export function SettingsScreen({
             onChange={(v) => setSettings({ autoShoot: v })}
           />
           <Toggle
+            label="Toggle ADS"
+            description="Right-click raises your sights and keeps them up. Right-click again to lower them. Works for every weapon, including scopes. Off by default."
+            checked={s.adsToggle}
+            onChange={(v) => setSettings({ adsToggle: v })}
+          />
+          <Toggle
             label="Skip countdown"
             description="Start live play the moment the mouse is captured or the touch session begins. No 3-2-1 countdown. Useful for repeat runs."
             checked={s.skipCountdown}

@@ -1,7 +1,7 @@
 import { levelInfo, rankForLevel, resolveDifficulty, MODES, WEAPONS, WEAPON_CLASSES, isFixedLoadout, weaponForMode } from '../game/config';
 import { formatKey } from '../game/keybinds';
 import type { Profile } from '../game/types';
-import { Icon, LogoMark } from './icons';
+import { Icon, LogoMark, ModeIcon } from './icons';
 import { sfx } from './shared';
 
 export type MenuScreen = 'menu' | 'modes' | 'loadout' | 'difficulty' | 'stats' | 'settings';
@@ -107,7 +107,7 @@ export function HomeOverlay({ profile, onStart, touch = false }: { profile: Prof
         </div>
         <div className="deploy-mode">
           <span className="deploy-mode-icon" style={{ color: mode.accent }}>
-            <Icon name={mode.id === 'volley' ? 'grid' : mode.id === 'precision' ? 'precision' : mode.id === 'tracking' ? 'tracking' : mode.id === 'reaction' ? 'reaction' : mode.id === 'flick' ? 'flick' : 'bot'} size={26} />
+            <ModeIcon mode={mode.id} size={26} />
           </span>
           <div>
             <h2>{mode.name}</h2>

@@ -1,7 +1,7 @@
 {
   "name": "VECTOR — Reflex Training",
   "short_name": "VECTOR",
-  "description": "Browser FPS aim trainer with six modes, five weapon classes and touch controls.",
+  "description": "Browser FPS aim trainer with eight modes, five weapon classes and touch controls.",
   "id": "/",
   "start_url": "/",
   "scope": "/",

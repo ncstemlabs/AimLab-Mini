@@ -291,8 +291,8 @@ export function Loadout({ profile, updateProfile }: { profile: Profile; updatePr
                 <strong>{(1 / w.adsZoom).toFixed(1)}×</strong>
               </div>
               <div>
-                <span>SPREAD (ADS)</span>
-                <strong>{w.adsSpread.toFixed(2)}°</strong>
+                <span>{w.scoped ? 'SPREAD (SCOPED)' : 'SPREAD (ADS)'}</span>
+                <strong>{w.scoped ? '0.00°' : `${w.adsSpread.toFixed(2)}°`}</strong>
               </div>
             </div>
           </div>
@@ -305,7 +305,7 @@ export function Loadout({ profile, updateProfile }: { profile: Profile; updatePr
               </span>
             ))}
             <span className="weapon-tags-label" style={{ marginLeft: 'auto' }}>
-              {w.scoped ? 'RIGHT-CLICK RAISES 4× SCOPE' : 'RIGHT-CLICK TO AIM'}
+              {w.scoped ? `RIGHT-CLICK RAISES ${(1 / w.adsZoom).toFixed(1)}× SCOPE` : 'RIGHT-CLICK TO AIM'}
             </span>
           </div>
 

@@ -56,9 +56,10 @@ export function Results({
   }, [onRetry]);
 
   const copySummary = async () => {
+    const waveTag = result.wavesCleared !== undefined ? ` · ${result.wavesCleared} ${result.mode === 'duel' ? 'stages' : 'waves'} cleared` : '';
     const lines = [
       `VECTOR · ${mode.name} · ${result.difficultyName} · ${weapon.name}${result.assisted ? ' · assisted' : ''}`,
-      `Score ${fmtInt(result.score)} · ${(result.accuracy * 100).toFixed(1)}% accuracy · ${fmtInt(result.kills)} targets · grade ${result.breakdown.grade}${result.assisted ? '' : result.isPB ? ' · personal best' : ''}`,
+      `Score ${fmtInt(result.score)} · ${(result.accuracy * 100).toFixed(1)}% accuracy · ${fmtInt(result.kills)} targets${waveTag} · grade ${result.breakdown.grade}${result.assisted ? '' : result.isPB ? ' · personal best' : ''}`,
       `Headshots ${(result.headshotPct * 100).toFixed(1)}% · best combo ${result.bestCombo} · +${fmtInt(result.xpGained)} XP`,
     ];
     const text = lines.join('\n');
@@ -341,13 +342,23 @@ export function Results({
                   {fmtInt(result.shots - result.hits)} missed · {weapon.name}
                 </em>
               </div>
-              <div className="result-tile">
-                <span>AVG REACTION TIME</span>
-                <strong>{fmtMs(result.avgReactionMs)}</strong>
-                <em>
-                  {result.bestReactionMs !== null ? `Best ${fmtMs(result.bestReactionMs)}` : 'Not tracked in this mode'}
-                </em>
-              </div>
+              {result.wavesCleared !== undefined ? (
+                <div className="result-tile">
+                  <span>{result.mode === 'duel' ? 'STAGES CLEARED' : 'WAVES CLEARED'}</span>
+                  <strong>{fmtInt(result.wavesCleared)}</strong>
+                  <em>
+                    {result.mode === 'duel' ? 'Stage' : 'Wave'} {result.wavesCleared + 1} was next
+                  </em>
+                </div>
+              ) : (
+                <div className="result-tile">
+                  <span>AVG REACTION TIME</span>
+                  <strong>{fmtMs(result.avgReactionMs)}</strong>
+                  <em>
+                    {result.bestReactionMs !== null ? `Best ${fmtMs(result.bestReactionMs)}` : 'Not tracked in this mode'}
+                  </em>
+                </div>
+              )}
               <div className="result-tile">
                 <span>HEADSHOT RATE</span>
                 <strong>{(result.headshotPct * 100).toFixed(1)}%</strong>

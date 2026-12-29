@@ -457,6 +457,86 @@ export function makeMetalDetailTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+/** Pebbled polymer texture for grips, stocks, handguards and gloves: shared roughness + bump map. */
+export function makePolymerTexture(): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(256, 256);
+  ctx.fillStyle = 'rgb(196,196,196)';
+  ctx.fillRect(0, 0, 256, 256);
+  // moulded mottling
+  for (let i = 0; i < 34; i++) {
+    const x = Math.random() * 256;
+    const y = Math.random() * 256;
+    const r = 16 + Math.random() * 44;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    const v = 160 + Math.floor(Math.random() * 50);
+    g.addColorStop(0, `rgba(${v},${v},${v},0.45)`);
+    g.addColorStop(1, 'rgba(196,196,196,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  // stipple pebbles
+  for (let i = 0; i < 5200; i++) {
+    const x = Math.random() * 256;
+    const y = Math.random() * 256;
+    const r = 0.6 + Math.random() * 1.2;
+    const v = 110 + Math.floor(Math.random() * 140);
+    ctx.fillStyle = `rgba(${v},${v},${v},0.6)`;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // moulding seam lines
+  ctx.strokeStyle = 'rgba(110,110,110,0.35)';
+  ctx.lineWidth = 1;
+  for (let i = 0; i < 4; i++) {
+    const x = 32 + i * 64;
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, 256);
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.NoColorSpace;
+  return tex;
+}
+
+/** Optic lens: coated glass with a faint blue-green tint and a diagonal sky reflection. */
+export function makeLensTexture(): THREE.CanvasTexture {
+  const [c, ctx] = makeCanvas(128, 128);
+  ctx.clearRect(0, 0, 128, 128);
+  const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 64);
+  g.addColorStop(0, 'rgba(16,40,66,0.3)');
+  g.addColorStop(0.6, 'rgba(34,96,140,0.2)');
+  g.addColorStop(0.88, 'rgba(110,190,250,0.34)');
+  g.addColorStop(1, 'rgba(170,225,255,0.62)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  // diagonal reflection streak
+  ctx.save();
+  ctx.translate(64, 64);
+  ctx.rotate(-0.62);
+  const s = ctx.createLinearGradient(0, -46, 0, 46);
+  s.addColorStop(0, 'rgba(255,255,255,0)');
+  s.addColorStop(0.4, 'rgba(225,246,255,0.1)');
+  s.addColorStop(0.5, 'rgba(235,250,255,0.4)');
+  s.addColorStop(0.6, 'rgba(225,246,255,0.1)');
+  s.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = s;
+  ctx.fillRect(-64, -46, 128, 92);
+  ctx.restore();
+  // keep it round
+  ctx.globalCompositeOperation = 'destination-in';
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  ctx.arc(64, 64, 63, 0, Math.PI * 2);
+  ctx.fill();
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 /** Soft radial glow sprite texture (white, tinted by material color). */
 export function makeGlowTexture(): THREE.CanvasTexture {
   const [c, ctx] = makeCanvas(128, 128);

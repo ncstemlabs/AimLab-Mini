@@ -33,14 +33,17 @@ import type {
 } from './types';
 import { detectDeviceKind, resolveQuality } from './device';
 import { ARENA, buildArena, type ArenaHandle } from './arena';
-import { applySkinToModel, animateReload, buildAllWeaponModels, type WeaponModel } from './weaponModels';
+import { ADS_SCALE, applySkinToModel, animateReload, buildAllWeaponModels, type WeaponModel } from './weaponModels';
 import { WorldFX } from './fx';
 import {
   TARGET_COLORS,
   createBotVisual,
   createGroundShadow,
+  createPickupVisual,
   createTargetVisual,
   type BotVariant,
+  type PickupKind,
+  type PickupVisual,
   type BotVisual,
   type TargetVisual,
   type TargetVisualKind,
@@ -94,6 +97,28 @@ const BOT_TUNING = {
   shotGapAggressive: [2.4, 4.0] as const,
   shotGapStrafer: [3.2, 5.2] as const,
 };
+
+/** Wave modes (Gauntlet + Duel): hunter stats, drops, spare mags and wave pacing. */
+const WAVE_TUNING = {
+  reserveStart: 6,
+  reserveMax: 8,
+  ammoPickupMags: 2,
+  healthPickup: 35,
+  pickupLife: 26,
+  waveClearHeal: 12,
+  breakTime: 3.0,
+  firstBreak: 1.4,
+  spawnStagger: 0.65,
+  hunterHp: 130,
+  wardenHp: 360,
+  hunterDamage: 10,
+  wardenDamage: 14,
+  slowReloadMult: 1.8,
+} as const;
+
+/** Player can roam the whole combat lane in the wave modes so dropped items can be picked up. */
+const WAVE_BOUNDS = { xMin: -14.6, xMax: 14.6, zMin: -29.2, zMax: 11.5 } as const;
+const FIGHT_MODES: readonly ModeId[] = ['arena', 'gauntlet', 'duel'];
 
 const TRACERS: Record<WeaponClass, { color: number; radius: number; life: number }> = {
   ar: { color: 0x9fd0ff, radius: 0.009, life: 0.055 },
@@ -191,6 +216,37 @@ interface BotEntity {
   telegraphUntil: number;
   chargeStart: number;
   dead: boolean;
+  /** Visual + hitbox size multiplier (1 for training bots and hunters, bigger for the warden). */
+  build: number;
+  /** 0..1 low-profile blend: 1 while crouched, 0.72 mid-slide. Lowers hitboxes and the head. */
+  crouch: number;
+  crouchOn: boolean;
+  nextCrouchAt: number;
+  crouchUntil: number;
+  /** Remaining slide time in seconds (0 = not sliding). */
+  slideT: number;
+  /** 0..1 eased slide pose blend for the visual lean. */
+  slidePose: number;
+  slideCdUntil: number;
+  slideVx: number;
+  slideVz: number;
+  /** Burst shots still queued in the current burst (hunters fire 3+ round bursts). */
+  burstLeft: number;
+  /** Wind-up length of the current burst shot (seconds). */
+  telegraphDur: number;
+  /** Wave or stage this hunter spawned in; drives the difficulty ramp. */
+  wave: number;
+  boss: boolean;
+}
+
+interface PickupEntity {
+  id: number;
+  kind: PickupKind;
+  pos: THREE.Vector3;
+  visual: PickupVisual;
+  bornAt: number;
+  expireAt: number;
+  seed: number;
 }
 
 interface AssistTarget {
@@ -262,6 +318,7 @@ export class GameEngine {
   private weaponRoot: THREE.Group;
   private models: Record<WeaponId, WeaponModel>;
   private fillLight!: THREE.PointLight;
+  private rimLight!: THREE.PointLight;
   private composer: EffectComposer | null = null;
   private composerW = 0;
   private composerH = 0;
@@ -330,7 +387,7 @@ export class GameEngine {
   // weapon state
   private currentWeapon: WeaponId = 'lumen';
   private ammo: Record<WeaponId, number> = initialAmmo();
-  private reloading = { active: false, weapon: 'lumen' as WeaponId, start: 0, duration: 0 };
+  private reloading = { active: false, weapon: 'lumen' as WeaponId, start: 0, duration: 0, consume: false };
   private nextFireAt = 0;
   private autoReloadAt = 0;
   private lastEmptyClick = -10;
@@ -380,6 +437,19 @@ export class GameEngine {
   private flick = { prevDir: null as THREE.Vector3 | null, nextAt: 0 };
   private trackingNextAt = 0;
   private lastTrackingPattern: TrackingMotion['pattern'] | null = null;
+  /** Wave state shared by Gauntlet and Duel. index = live or last cleared wave; upcoming wave is index + 1. */
+  private wave = {
+    index: 0,
+    active: false,
+    breakUntil: 0,
+    total: 0,
+    spawned: 0,
+    pending: [] as { at: number; boss: boolean }[],
+    cleared: 0,
+  };
+  /** Spare magazines in the wave modes. Each reload spends one; ammo boxes add two. */
+  private reserve = { mags: 0, max: WAVE_TUNING.reserveMax };
+  private pickups: PickupEntity[] = [];
 
   // hud
   private lastHudEmit = 0;
@@ -427,9 +497,13 @@ export class GameEngine {
     }
 
     // soft fill light rides with the camera so the viewmodel and close geometry stay readable
-    this.fillLight = new THREE.PointLight(0xcfe2ff, 4.2, 3.4, 2);
-    this.fillLight.position.set(0.32, 0.16, 0.12);
+    this.fillLight = new THREE.PointLight(0xcfe2ff, 2.1, 2.6, 2);
+    this.fillLight.position.set(0.36, 0.24, -0.3);
     this.camera.add(this.fillLight);
+    // cool rim light from the upper left picks out the viewmodel's bevels and edges
+    this.rimLight = new THREE.PointLight(0x9db8ff, 1.7, 2.4, 2);
+    this.rimLight.position.set(-0.36, 0.16, -0.42);
+    this.camera.add(this.rimLight);
 
     this.arena = buildArena(this.scene);
     this.fx = new WorldFX(this.scene);
@@ -548,7 +622,9 @@ export class GameEngine {
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.syncComposerSize();
     this.fx.setQuality(tier);
+    // viewmodel lights: the warm fill stays off on the weakest phones, the rim light comes in from medium up
     this.fillLight.visible = tier !== 'low';
+    this.rimLight.visible = tier !== 'low';
     // High tier only: soft sun shadow map and HDR bloom. The auto governor steps down when frames run slow.
     // three swaps shader programs by itself when the light set or tone-mapping path changes, so no manual recompile is needed.
     const wantShadows = tier === 'high';
@@ -1117,13 +1193,17 @@ export class GameEngine {
         if (!w.auto) this.tryFire();
       }
     } else if (e.button === 2) {
-      this.mouseRight = true;
+      if (this.settings.adsToggle) {
+        if (this.phase === 'playing') this.mouseRight = !this.mouseRight;
+      } else {
+        this.mouseRight = true;
+      }
     }
   };
 
   private onMouseUp = (e: MouseEvent): void => {
     if (e.button === 0) this.firing = false;
-    if (e.button === 2) this.mouseRight = false;
+    if (e.button === 2 && !this.settings.adsToggle) this.mouseRight = false;
   };
 
   private onWheel = (e: WheelEvent): void => {
@@ -1188,8 +1268,11 @@ export class GameEngine {
     this.autoShooting = false;
     this.nextFireAt = 0;
     this.autoReloadAt = 0;
-    this.reloading = { active: false, weapon: this.currentWeapon, start: 0, duration: 0 };
+    this.reloading = { active: false, weapon: this.currentWeapon, start: 0, duration: 0, consume: false };
     audio.stopReload();
+    this.clearPickups();
+    this.wave = { index: 0, active: false, breakUntil: 0, total: 0, spawned: 0, pending: [], cleared: 0 };
+    this.reserve = { mags: this.usesReserve() ? WAVE_TUNING.reserveStart : 0, max: WAVE_TUNING.reserveMax };
     this.keys.clear();
     (Object.keys(WEAPONS) as WeaponId[]).forEach((id) => {
       this.ammo[id] = WEAPONS[id].magSize;
@@ -1351,6 +1434,8 @@ export class GameEngine {
       touch: cfg.touch,
     };
 
+    if (this.usesReserve()) result.wavesCleared = this.wave.cleared;
+
     this.clearWorld();
     audio.stopReload();
     this.firing = false;
@@ -1385,6 +1470,8 @@ export class GameEngine {
     }
     this.bots = [];
     this.pendingBots = [];
+    this.wave.pending = [];
+    this.clearPickups();
     this.fx.reset();
   }
 
@@ -1652,8 +1739,9 @@ export class GameEngine {
       p.onGround = true;
     }
 
-    p.pos.x = clamp(p.pos.x, BOUNDS.xMin, BOUNDS.xMax);
-    p.pos.z = clamp(p.pos.z, BOUNDS.zMin, BOUNDS.zMax);
+    const bnd = this.usesReserve() ? WAVE_BOUNDS : BOUNDS;
+    p.pos.x = clamp(p.pos.x, bnd.xMin, bnd.xMax);
+    p.pos.z = clamp(p.pos.z, bnd.zMin, bnd.zMax);
 
     // head bob
     const speed = Math.hypot(p.vel.x, p.vel.z);
@@ -1748,8 +1836,20 @@ export class GameEngine {
     }
     for (const b of this.bots) {
       if (b.dead || this.clock - b.bornAt < 0) continue;
-      consider(b.pos.x, b.pos.y + 1.05, b.pos.z, 0.5);
-      consider(b.pos.x, b.pos.y + 1.86, b.pos.z, b.headR);
+      const poseCr = b.crouch * (1 - b.slidePose);
+      const th = -0.72 * b.slidePose;
+      const ct = Math.cos(th);
+      const st = Math.sin(th);
+      const sy = Math.sin(b.yaw);
+      const cyw = Math.cos(b.yaw);
+      const put = (ly: number, r: number) => {
+        // local point (0, ly, 0) -> slide lean around X -> yaw -> world
+        const wy = b.pos.y + ly * ct * b.build;
+        const wz = ly * st * b.build;
+        consider(b.pos.x + wz * sy, wy, b.pos.z + wz * cyw, r);
+      };
+      put(1.05 - 0.42 * poseCr, 0.5 * b.build);
+      put(1.86 - 0.58 * poseCr, b.headR * b.build);
     }
     return best;
   }
@@ -1847,8 +1947,19 @@ export class GameEngine {
     return this.config ? modeHasInfiniteAmmo(this.config.mode) : false;
   }
 
+  /** Gauntlet and Duel: the only modes that use spare mags, pickups and wave logic. */
+  private usesReserve(): boolean {
+    const m = this.config?.mode;
+    return m === 'gauntlet' || m === 'duel';
+  }
+
+  /** Modes with combat health: Arena, Gauntlet and Duel. */
+  private isFightMode(): boolean {
+    return !!this.config && FIGHT_MODES.includes(this.config.mode);
+  }
+
   private isPlayerDowned(): boolean {
-    return this.config?.mode === 'arena' && this.phase === 'playing' && this.clock < this.combat.downUntil;
+    return this.isFightMode() && this.phase === 'playing' && this.clock < this.combat.downUntil;
   }
 
   private scopeActive(): boolean {
@@ -1870,16 +1981,15 @@ export class GameEngine {
 
   private currentSpreadDeg(): number {
     const w = WEAPONS[this.currentWeapon];
+    // Through a scope the reticle IS the bullet path: no sway, no bloom, no movement penalty.
+    // The shot leaves the barrel along the exact camera axis, which is the reticle center dot on screen.
+    if (w.scoped && this.scopeActive()) return 0;
     const e = easeInOutQuad(this.adsT);
     const base = lerp(w.hipSpread, w.adsSpread, e);
     const speedRatio = clamp(Math.hypot(this.player.vel.x, this.player.vel.z) / 6.2, 0, 1.4);
     const movePen = speedRatio * lerp(0.36, 0.03, e);
-    let extra = 0;
-    if (w.scoped && e > 0.6) {
-      extra = Math.max(0, Math.sin(this.clock * 1.15) * 0.02 + Math.sin(this.clock * 0.63) * 0.012) + speedRatio * 0.35;
-    }
     const low = this.lowProfile() ? 0.84 : 1;
-    return Math.max(0.004, (base + this.bloom + movePen + extra) * low);
+    return Math.max(0.004, (base + this.bloom + movePen) * low);
   }
 
   private startReload(): void {
@@ -1888,16 +1998,24 @@ export class GameEngine {
     const w = WEAPONS[this.currentWeapon];
     if (this.reloading.active) return;
     if (this.ammo[this.currentWeapon] >= w.magSize) return;
-    this.reloading = { active: true, weapon: this.currentWeapon, start: this.clock, duration: w.reloadTime };
+    // Wave modes spend a spare mag. With no spares left the reload still works, but it is much slower,
+    // so an empty reserve can never soft-lock the run.
+    const reserveMode = this.usesReserve();
+    const consume = reserveMode && this.reserve.mags > 0;
+    const slow = reserveMode && !consume;
+    const duration = w.reloadTime * (slow ? WAVE_TUNING.slowReloadMult : 1);
+    this.reloading = { active: true, weapon: this.currentWeapon, start: this.clock, duration, consume };
     this.autoReloadAt = 0;
-    audio.startReload(w.class);
+    audio.startReload(w.class, slow ? 1 / WAVE_TUNING.slowReloadMult : 1);
     this.vibrate(8);
+    if (slow) this.hudFx.toast('NO SPARE MAGS · SLOW RELOAD', 'warn');
     this.emitHud(true);
   }
 
   private cancelReload(): void {
     if (this.reloading.active) {
       this.reloading.active = false;
+      this.reloading.consume = false;
       audio.stopReload();
     }
   }
@@ -1961,7 +2079,9 @@ export class GameEngine {
       if (this.clock - this.reloading.start >= this.reloading.duration) {
         const rw = this.reloading.weapon;
         this.ammo[rw] = WEAPONS[rw].magSize;
+        if (this.reloading.consume) this.reserve.mags = Math.max(0, this.reserve.mags - 1);
         this.reloading.active = false;
+        this.reloading.consume = false;
         this.emitHud(true);
       }
     }
@@ -1987,7 +2107,7 @@ export class GameEngine {
     let ry = lerp(model.hipRot.y, model.adsRot.y, e);
     let rz = lerp(model.hipRot.z, model.adsRot.z, e);
     // shrink the viewmodel slightly while aiming so the sight picture stays clear
-    model.group.scale.setScalar(lerp(1, 0.86, e));
+    model.group.scale.setScalar(lerp(1, ADS_SCALE, e));
 
     // bob + movement sway
     const speedRatio = clamp(Math.hypot(this.player.vel.x, this.player.vel.z) / 6.2, 0, 1.15);
@@ -2226,16 +2346,42 @@ export class GameEngine {
       }
     }
 
-    // bots: head sphere + body box
+    // bots: head sphere + body box. The ray is rotated into each bot's local frame so hitboxes follow
+    // the visual pose exactly: crouch lowers them, a slide tilts them, the warden scales them up.
     for (const b of this.bots) {
       if (b.dead) continue;
-      const hx = b.pos.x - ox;
-      const hy = b.pos.y + 1.86 - oy;
-      const hz = b.pos.z - oz;
-      const hp = hx * dx + hy * dy + hz * dz;
+      const build = b.build;
+      const sp = b.slidePose;
+      const poseCr = b.crouch * (1 - sp);
+      // world -> bot local: undo yaw, then undo the slide lean (rotation.x = -0.72 * sp)
+      const cy = Math.cos(b.yaw);
+      const sy = Math.sin(b.yaw);
+      let lox = (ox - b.pos.x) * cy - (oz - b.pos.z) * sy;
+      let loz = (ox - b.pos.x) * sy + (oz - b.pos.z) * cy;
+      let loy = oy - b.pos.y;
+      let ldx = dx * cy - dz * sy;
+      let ldz = dx * sy + dz * cy;
+      let ldy = dy;
+      if (sp > 0.001) {
+        const th = -0.72 * sp;
+        const ct = Math.cos(th);
+        const st = Math.sin(th);
+        const y2 = loy * ct + loz * st;
+        const z2 = -loy * st + loz * ct;
+        loy = y2;
+        loz = z2;
+        const dy2 = ldy * ct + ldz * st;
+        const dz2 = -ldy * st + ldz * ct;
+        ldy = dy2;
+        ldz = dz2;
+      }
+      const hx = -lox;
+      const hy = (1.86 - 0.58 * poseCr) * build - loy;
+      const hz = -loz;
+      const hp = hx * ldx + hy * ldy + hz * ldz;
       if (hp > 0) {
         const d2 = hx * hx + hy * hy + hz * hz - hp * hp;
-        const R = b.headR;
+        const R = b.headR * build;
         if (d2 <= R * R) {
           const th = hp - Math.sqrt(R * R - d2);
           if (th < bestT) {
@@ -2246,7 +2392,21 @@ export class GameEngine {
           }
         }
       }
-      const tb = this.rayBox(ox, oy, oz, dx, dy, dz, b.pos.x - 0.34, b.pos.y + 0.2, b.pos.z - 0.24, b.pos.x + 0.34, b.pos.y + 1.6, b.pos.z + 0.24, bestT);
+      const tb = this.rayBox(
+        lox,
+        loy,
+        loz,
+        ldx,
+        ldy,
+        ldz,
+        -0.34 * build,
+        0.2 * build,
+        -0.24 * build,
+        0.34 * build,
+        (1.6 - 0.46 * poseCr) * build,
+        0.24 * build,
+        bestT,
+      );
       if (tb < bestT) {
         bestT = tb;
         bestBot = b;
@@ -2460,6 +2620,11 @@ export class GameEngine {
     b.hitFlash = 0.09;
     b.lastHitAt = this.clock;
 
+    // Hunters juke when hit: a quick evasive slide breaks up easy follow-up shots.
+    if ((b.variant === 'hunter' || b.variant === 'warden') && b.hp > 0 && b.slideT <= 0 && this.clock >= b.slideCdUntil) {
+      if (Math.random() < (head ? 0.55 : 0.3)) this.startHunterSlide(b, true);
+    }
+
     this.ensureProjectionFresh();
     this.hudFx.hitmarker(head ? 'head' : 'body');
     this.vibrate(head ? 16 : 8);
@@ -2471,7 +2636,9 @@ export class GameEngine {
 
     if (b.hp <= 0) {
       this.stats.kills += 1;
-      const base = (b.variant === 'stationary' ? 120 : b.variant === 'strafer' ? 175 : 230) + (head ? 95 : 0);
+      const base =
+        (b.variant === 'stationary' ? 120 : b.variant === 'strafer' ? 175 : b.variant === 'aggressive' ? 230 : b.variant === 'hunter' ? 320 : 700) +
+        (head ? 95 : 0);
       const gained = this.award(base);
       this.bumpCombo();
       this.stats.weaponKills[this.currentWeapon] = (this.stats.weaponKills[this.currentWeapon] ?? 0) + 1;
@@ -2484,9 +2651,14 @@ export class GameEngine {
       this.fx.spawnRing(center, 0xff8a5a, 0.5, 5.4, 0.38);
       this.fx.spawnBurst(center, 0xff9a52, 22, 6.2, 0.085, 0.65, { up: 0.5, jitter: 0.5 });
       this.fx.spawnBurst(center, 0xcfe2ff, 9, 4.6, 0.055, 0.42, { up: 0.5, jitter: 0.4 });
-      const delay = (0.55 + Math.random() * 0.25) / (0.55 + 0.45 * this.config!.difficulty.spawnRateMult);
       this.removeBot(b);
-      this.pendingBots.push({ at: this.clock + delay });
+      if (this.usesReserve()) {
+        // Wave modes: hunters drop supplies. The next wave is handled by the wave manager, not a respawn timer.
+        this.dropPickups(b);
+      } else {
+        const delay = (0.55 + Math.random() * 0.25) / (0.55 + 0.45 * this.config!.difficulty.spawnRateMult);
+        this.pendingBots.push({ at: this.clock + delay });
+      }
     }
   }
 
@@ -2499,7 +2671,7 @@ export class GameEngine {
   /* ---------------- Arena: player health ---------------- */
 
   private updatePlayerCombat(): void {
-    if (this.config?.mode !== 'arena') return;
+    if (!this.isFightMode()) return;
     const c = this.combat;
     if (c.hp <= 0 && this.clock >= c.downUntil) {
       c.hp = c.maxHp;
@@ -2513,12 +2685,23 @@ export class GameEngine {
     }
   }
 
-  private damagePlayer(amount: number): void {
+  private damagePlayer(amount: number, source?: THREE.Vector3): void {
     const c = this.combat;
     if (this.clock < c.downUntil) return;
     if (this.clock < c.invulnUntil) return;
     c.hp = Math.max(0, c.hp - amount);
-    this.hudFx.hurt();
+    // Directional hit marker: rotate a red arc toward the shooter, measured from the camera yaw.
+    if (source) {
+      const dx = source.x - this.player.pos.x;
+      const dz = source.z - this.player.pos.z;
+      const fx = -Math.sin(this.player.yaw);
+      const fz = -Math.cos(this.player.yaw);
+      const rx = Math.cos(this.player.yaw);
+      const rz = -Math.sin(this.player.yaw);
+      this.hudFx.hurt(THREE.MathUtils.radToDeg(Math.atan2(dx * rx + dz * rz, dx * fx + dz * fz)));
+    } else {
+      this.hudFx.hurt();
+    }
     this.hudFx.popScreen(`−${amount}`, 'miss');
     this.shakeAmp = Math.min(3.5, this.shakeAmp + 0.5);
     audio.playerHurt();
@@ -2695,6 +2878,10 @@ export class GameEngine {
     } else if (mode === 'arena') {
       const n = this.botsDesired();
       for (let i = 0; i < n; i++) this.spawnBot(0.09 * i);
+    } else if (mode === 'gauntlet') {
+      this.armWave(WAVE_TUNING.firstBreak);
+    } else if (mode === 'duel') {
+      this.armWave(WAVE_TUNING.firstBreak + 0.5);
     }
   }
 
@@ -2721,10 +2908,221 @@ export class GameEngine {
       if (this.targets.length === 0 && this.clock >= this.flick.nextAt) this.spawnFlickTarget();
     } else if (mode === 'arena') {
       this.updateBots(dt);
+    } else if (mode === 'gauntlet' || mode === 'duel') {
+      this.updateWaveMode();
+      this.updateBots(dt);
+      this.updatePickups(dt);
     }
 
     this.updateTargetVisuals(dt);
     void d;
+  }
+
+  /* ---------------- Wave modes: Gauntlet + Duel ---------------- */
+
+  /** Enemies per Gauntlet wave: 1 for waves 1-3, 2 for 4-8, 3 for 9-12, 4 from wave 13. */
+  private waveEnemyCount(wave: number): number {
+    if (wave <= 3) return 1;
+    if (wave <= 8) return 2;
+    if (wave <= 12) return 3;
+    return 4;
+  }
+
+  /** Starts the pre-wave break; the upcoming wave is index + 1. */
+  private armWave(delay: number): void {
+    const w = this.wave;
+    w.index = 0;
+    w.active = false;
+    w.breakUntil = this.clock + delay;
+    w.total = 0;
+    w.spawned = 0;
+    w.pending = [];
+  }
+
+  private startWave(n: number): void {
+    const boss = this.config!.mode === 'duel';
+    const count = boss ? 1 : this.waveEnemyCount(n);
+    const w = this.wave;
+    w.index = n;
+    w.active = true;
+    w.total = count;
+    w.spawned = 0;
+    w.pending = [];
+    for (let i = 0; i < count; i++) w.pending.push({ at: this.clock + 0.05 + i * WAVE_TUNING.spawnStagger, boss });
+    if (boss) {
+      this.hudFx.showBanner(`STAGE ${n}`, n > 1 ? 'THE WARDEN RETURNS STRONGER' : 'WARDEN INBOUND', 'boss');
+      audio.waveStart(true);
+    } else {
+      this.hudFx.showBanner(`WAVE ${n}`, count === 1 ? 'ONE HUNTER INBOUND' : `${count} HUNTERS INBOUND`, count >= 2 ? 'warn' : 'wave');
+      audio.waveStart(count >= 3);
+    }
+    this.emitHud(true);
+  }
+
+  private updateWaveMode(): void {
+    const w = this.wave;
+    if (!w.active) {
+      if (this.clock >= w.breakUntil) this.startWave(w.index + 1);
+      return;
+    }
+    for (let i = w.pending.length - 1; i >= 0; i--) {
+      if (this.clock >= w.pending[i].at) {
+        const next = w.pending.splice(i, 1)[0];
+        this.spawnHunter(next.boss, w.index);
+        w.spawned += 1;
+      }
+    }
+    // Wave clear: everything has spawned and the last hunter is down.
+    if (w.spawned >= w.total && w.pending.length === 0 && this.bots.length === 0) this.onWaveCleared();
+  }
+
+  private onWaveCleared(): void {
+    const w = this.wave;
+    const boss = this.config!.mode === 'duel';
+    w.active = false;
+    w.cleared = w.index;
+    const bonus = this.award(boss ? 240 + 90 * w.index : 150 + 70 * w.index);
+    this.combat.hp = Math.min(this.combat.maxHp, this.combat.hp + WAVE_TUNING.waveClearHeal);
+    w.breakUntil = this.clock + WAVE_TUNING.breakTime;
+    this.hudFx.showBanner(boss ? `STAGE ${w.index} CLEARED` : `WAVE ${w.index} CLEARED`, `+${Math.round(bonus)} PTS · +${WAVE_TUNING.waveClearHeal} HEALTH`, 'clear');
+    audio.waveClear();
+    this.emitHud(true);
+  }
+
+  /* ---------------- Pickups ---------------- */
+
+  private spawnPickup(kind: PickupKind, pos: THREE.Vector3): void {
+    const visual = createPickupVisual(kind);
+    const at = new THREE.Vector3(
+      clamp(pos.x, WAVE_BOUNDS.xMin + 0.8, WAVE_BOUNDS.xMax - 0.8),
+      0,
+      clamp(pos.z, WAVE_BOUNDS.zMin + 0.8, WAVE_BOUNDS.zMax - 2),
+    );
+    visual.group.position.copy(at);
+    this.scene.add(visual.group);
+    this.pickups.push({
+      id: this.nextId++,
+      kind,
+      pos: at,
+      visual,
+      bornAt: this.clock,
+      expireAt: this.clock + WAVE_TUNING.pickupLife,
+      seed: Math.random() * Math.PI * 2,
+    });
+    this.fx.spawnRing(new THREE.Vector3(at.x, 0.05, at.z), kind === 'health' ? 0x54ff9c : 0xffb545, 0.2, 1.9, 0.32);
+  }
+
+  private dropPickups(b: BotEntity): void {
+    const at = new THREE.Vector3(b.pos.x, 0, b.pos.z);
+    if (b.boss) {
+      this.spawnPickup('health', new THREE.Vector3(at.x - 0.8, 0, at.z));
+      this.spawnPickup('ammo', new THREE.Vector3(at.x + 0.8, 0, at.z));
+      return;
+    }
+    // Lean toward whatever the player needs most, with some randomness so drops stay a surprise.
+    const lowHp = this.combat.hp < this.combat.maxHp * 0.65;
+    const lowAmmo = this.reserve.mags <= 2;
+    let kind: PickupKind;
+    if (lowHp && !lowAmmo) kind = Math.random() < 0.78 ? 'health' : 'ammo';
+    else if (lowAmmo && !lowHp) kind = Math.random() < 0.72 ? 'ammo' : 'health';
+    else kind = Math.random() < 0.52 ? 'health' : 'ammo';
+    this.spawnPickup(kind, at);
+  }
+
+  private updatePickups(dt: number): void {
+    const t = this.clock;
+    const px = this.player.pos.x;
+    const pz = this.player.pos.z;
+    for (let i = this.pickups.length - 1; i >= 0; i--) {
+      const p = this.pickups[i];
+      const v = p.visual;
+      const age = t - p.bornAt;
+      const remain = p.expireAt - t;
+      const dx = px - p.pos.x;
+      const dz = pz - p.pos.z;
+      const d = Math.hypot(dx, dz);
+      // Light magnet: nearby drops drift to the player so collecting feels generous, never fiddly.
+      if (d > 0.001 && d < 2.3) {
+        const pull = (1 - d / 2.3) * 5.5 * dt + 0.3 * dt;
+        p.pos.x += (dx / d) * Math.min(d, pull);
+        p.pos.z += (dz / d) * Math.min(d, pull);
+        p.pos.x = clamp(p.pos.x, WAVE_BOUNDS.xMin + 0.4, WAVE_BOUNDS.xMax - 0.4);
+        p.pos.z = clamp(p.pos.z, WAVE_BOUNDS.zMin + 0.4, WAVE_BOUNDS.zMax - 0.4);
+      }
+      if (Math.hypot(px - p.pos.x, pz - p.pos.z) < 1.0) {
+        this.collectPickup(p);
+        continue;
+      }
+      if (remain <= 0) {
+        this.removePickup(p);
+        continue;
+      }
+      const blink = remain < 5 ? (Math.sin(t * 18 + p.seed) > -0.25 ? 1 : 0.35) : 1;
+      const pop = easeOutCubic(clamp(age / 0.3, 0, 1));
+      v.group.position.set(p.pos.x, 0, p.pos.z);
+      v.body.position.y = 0.56 + Math.sin(t * 2.6 + p.seed) * 0.09;
+      v.body.rotation.y = t * 1.5 + p.seed;
+      v.body.scale.setScalar(Math.max(0.02, (0.35 + 0.65 * pop) * (0.6 + 0.4 * blink)));
+      v.ring.scale.setScalar((0.55 + 0.45 * pop) * (1 + Math.sin(t * 4.2 + p.seed) * 0.09) * (0.6 + 0.4 * blink));
+      (v.ring.material as THREE.MeshBasicMaterial).opacity = 0.85 * blink;
+    }
+  }
+
+  private collectPickup(p: PickupEntity): void {
+    const c = this.combat;
+    const fxPos = this.tmpBurst.set(p.pos.x, 0.6, p.pos.z);
+    if (p.kind === 'health') {
+      const before = c.hp;
+      c.hp = Math.min(c.maxHp, c.hp + WAVE_TUNING.healthPickup);
+      const gained = Math.round(c.hp - before);
+      this.hudFx.toast(gained > 0 ? `+${gained} HEALTH` : 'HEALTH FULL', gained > 0 ? 'good' : 'info');
+      this.fx.spawnRing(fxPos, 0x54ff9c, 0.4, 3.8, 0.32);
+      this.fx.spawnBurst(fxPos, 0x54ff9c, 12, 3.4, 0.055, 0.4, { up: 0.8, jitter: 0.25 });
+      audio.pickup(true);
+    } else {
+      const before = this.reserve.mags;
+      this.reserve.mags = Math.min(this.reserve.max, this.reserve.mags + WAVE_TUNING.ammoPickupMags);
+      const w = WEAPONS[this.currentWeapon];
+      const refilled = this.ammo[this.currentWeapon] < w.magSize;
+      if (refilled) {
+        this.ammo[this.currentWeapon] = w.magSize;
+        if (this.reloading.active && this.reloading.weapon === this.currentWeapon) {
+          this.reloading.active = false;
+          this.reloading.consume = false;
+          audio.stopReload();
+        }
+      }
+      const gotMags = this.reserve.mags - before;
+      if (gotMags > 0 || refilled) {
+        const parts: string[] = [];
+        if (gotMags > 0) parts.push(`+${gotMags} SPARE ${gotMags === 1 ? 'MAG' : 'MAGS'}`);
+        if (refilled) parts.push('MAG REFILLED');
+        this.hudFx.toast(parts.join(' · '), 'good');
+      } else {
+        // Everything full: convert the box into a small patch-up so it is never a dead pickup.
+        const hpBefore = c.hp;
+        c.hp = Math.min(c.maxHp, c.hp + 10);
+        const gain = Math.round(c.hp - hpBefore);
+        this.hudFx.toast(gain > 0 ? `+${gain} HEALTH` : 'AMMO FULL', gain > 0 ? 'good' : 'info');
+      }
+      this.fx.spawnRing(fxPos, 0xffb545, 0.4, 3.8, 0.32);
+      this.fx.spawnBurst(fxPos, 0xffb545, 12, 3.4, 0.055, 0.4, { up: 0.8, jitter: 0.25 });
+      audio.pickup(false);
+    }
+    this.vibrate(14);
+    this.removePickup(p);
+    this.emitHud(true);
+  }
+
+  private removePickup(p: PickupEntity): void {
+    this.scene.remove(p.visual.group);
+    const i = this.pickups.indexOf(p);
+    if (i >= 0) this.pickups.splice(i, 1);
+  }
+
+  private clearPickups(): void {
+    for (const p of this.pickups) this.scene.remove(p.visual.group);
+    this.pickups = [];
   }
 
   /* ---------------- Volley ---------------- */
@@ -3110,27 +3508,412 @@ export class GameEngine {
       telegraphUntil: 0,
       chargeStart: 0,
       dead: false,
+      build: 1,
+      crouch: 0,
+      crouchOn: false,
+      nextCrouchAt: 0,
+      crouchUntil: 0,
+      slideT: 0,
+      slidePose: 0,
+      slideCdUntil: 0,
+      slideVx: 0,
+      slideVz: 0,
+      burstLeft: 0,
+      telegraphDur: BOT_TUNING.telegraph,
+      wave: 0,
+      boss: false,
     };
     this.bots.push(b);
   }
 
-  private updateBots(dt: number): void {
-    // pending respawns
-    for (let i = this.pendingBots.length - 1; i >= 0; i--) {
-      if (this.clock >= this.pendingBots[i].at) {
-        this.pendingBots.splice(i, 1);
-        this.spawnBot();
+  /** Stats for a hunter (Gauntlet) or the warden (Duel); every wave scales health, speed, accuracy and damage. */
+  private hunterScale(wave: number, boss: boolean) {
+    const w = Math.max(1, wave);
+    const d = this.config!.difficulty;
+    return {
+      hp: (boss ? WAVE_TUNING.wardenHp : WAVE_TUNING.hunterHp) * (0.72 + 0.42 * d.botDifficulty) * (boss ? 1 + 0.24 * (w - 1) : 1 + 0.13 * (w - 1)),
+      speed: (boss ? 3.7 : 3.35) * (0.85 + 0.2 * d.botDifficulty) * Math.sqrt(clamp(d.speedMult, 0.5, 2.2)) * (1 + 0.026 * (w - 1)),
+      dmg: (boss ? WAVE_TUNING.wardenDamage : WAVE_TUNING.hunterDamage) * (0.78 + 0.26 * d.botDifficulty) * (1 + 0.04 * (w - 1)),
+      acc: clamp((boss ? 0.44 : 0.4) * (0.72 + 0.34 * d.botDifficulty) * (1 + 0.014 * (w - 1)), 0.12, 0.68),
+      rate: clamp((0.74 + 0.32 * d.botDifficulty) * Math.sqrt(clamp(d.spawnRateMult, 0.5, 1.8)) * (1 + 0.02 * (w - 1)), 0.6, 1.9),
+    };
+  }
+
+  /** Spawns one hunter (Gauntlet) or the warden (Duel) for a wave. */
+  private spawnHunter(boss: boolean, wave: number): void {
+    const d = this.config!.difficulty;
+    const variant: BotVariant = boss ? 'warden' : 'hunter';
+    const scale = this.hunterScale(wave, boss);
+    const build = boss ? 1.16 : 1;
+
+    // Spawn spot: inside the combat lane, clear of the player and other hunters, biased to mid range.
+    let bx = clamp(this.player.pos.x > 0 ? -10 : 10, -12.6, 12.6);
+    let bz = clamp(this.player.pos.z - 10, -27.5, -6.2);
+    let bestScore = -1;
+    for (let attempt = 0; attempt < 28; attempt++) {
+      const cx = rand(-12.6, 12.6);
+      const cz = rand(-27.5, -6.2);
+      const pd = Math.hypot(cx - this.player.pos.x, cz - this.player.pos.z);
+      if (pd < 6.0) continue;
+      let clear = true;
+      for (const o of this.bots) {
+        if (Math.hypot(o.pos.x - cx, o.pos.z - cz) < 3.0) {
+          clear = false;
+          break;
+        }
+      }
+      if (!clear) continue;
+      const score = 1 - Math.abs(pd - 12) / 24;
+      if (score > bestScore) {
+        bestScore = score;
+        bx = cx;
+        bz = cz;
       }
     }
-    const desired = this.botsDesired();
-    let guard = 0;
-    while (this.bots.length + this.pendingBots.length < desired && guard++ < 8) {
-      this.spawnBot();
+
+    const visual = createBotVisual(variant);
+    const accent = visual.hpMat.color.getHex();
+    this.scene.add(visual.group);
+    this.scene.add(visual.hpGroup);
+    const shadow = createGroundShadow(0.55);
+    shadow.scale.set(1.45 * build, 2.25 * build, 1);
+    shadow.position.set(bx, 0.03, bz);
+    shadow.visible = false;
+    this.scene.add(shadow);
+
+    const pos = new THREE.Vector3(bx, 0, bz);
+    const yaw = Math.atan2(this.player.pos.x - bx, this.player.pos.z - bz);
+    visual.group.position.copy(pos);
+    visual.group.rotation.set(0, yaw, 0, 'YXZ');
+    visual.group.scale.setScalar(0.01);
+    visual.group.visible = false;
+    visual.hpGroup.visible = false;
+    visual.hpGroup.position.set(bx, 2.55 * build, bz);
+    visual.hpFill.scale.x = 1;
+
+    const b: BotEntity = {
+      id: this.nextId++,
+      variant,
+      accent,
+      pos,
+      visual,
+      shadow,
+      hp: scale.hp,
+      maxHp: scale.hp,
+      headR: 0.25 * (0.8 + 0.2 * d.sizeMult),
+      build,
+      spawnTime: this.elapsed,
+      bornAt: this.clock,
+      yaw,
+      strafeDir: Math.random() < 0.5 ? 1 : -1,
+      speed: clamp(scale.speed, 1.2, 6.2),
+      turnInterval: rand(0.9, 1.6),
+      nextTurnAt: this.clock + rand(0.9, 1.6),
+      nextJumpAt: this.clock + rand(3.0, 5.2),
+      tgtX: bx,
+      tgtZ: bz,
+      vy: 0,
+      jumping: false,
+      walkT: Math.random() * 6,
+      seed: Math.random() * Math.PI * 2,
+      hitFlash: 0,
+      lastHitAt: -999,
+      nextShotAt: this.clock + rand(2.1, 2.9),
+      telegraphUntil: 0,
+      chargeStart: 0,
+      dead: false,
+      crouch: 0,
+      crouchOn: false,
+      nextCrouchAt: this.clock + rand(1.4, 2.4),
+      crouchUntil: 0,
+      slideT: 0,
+      slidePose: 0,
+      slideCdUntil: this.clock + rand(2.2, 3.2),
+      slideVx: 0,
+      slideVz: 0,
+      burstLeft: 0,
+      telegraphDur: BOT_TUNING.telegraph,
+      wave: Math.max(1, wave),
+      boss,
+    };
+    this.bots.push(b);
+    // arrival ring so a wave spawn never feels like a pop-in
+    const ringColor = boss ? 0xc28bff : 0xff5a4a;
+    this.fx.spawnRing(new THREE.Vector3(bx, 0.06, bz), ringColor, 0.4, 3.2, 0.45);
+    this.fx.spawnBurst(new THREE.Vector3(bx, 1.1, bz), ringColor, 12, 3.0, 0.06, 0.45, { up: 0.5, jitter: 0.3 });
+  }
+
+  /** Starts a hunter slide. evasive = juke after taking a hit, toward = dive at a far player, otherwise a sideways slide. */
+  private startHunterSlide(b: BotEntity, evasive: boolean, toward = false): void {
+    if (b.jumping || b.slideT > 0) return;
+    const dx = this.player.pos.x - b.pos.x;
+    const dz = this.player.pos.z - b.pos.z;
+    const dist = Math.hypot(dx, dz) || 1;
+    const nx = dx / dist;
+    const nz = dz / dist;
+    let sx = -nz * b.strafeDir;
+    let sz = nx * b.strafeDir;
+    if (toward) {
+      sx = nx * 0.85 - nz * 0.3 * b.strafeDir;
+      sz = nz * 0.85 + nx * 0.3 * b.strafeDir;
+    } else if (evasive) {
+      // juke sideways and a little away from the player's line of fire
+      sx = sx * 0.95 - nx * 0.2;
+      sz = sz * 0.95 - nz * 0.2;
+    }
+    // never slide out of the lane
+    if (b.pos.x > 12.4 && sx > 0) sx = -Math.abs(sx);
+    if (b.pos.x < -12.4 && sx < 0) sx = Math.abs(sx);
+    if (b.pos.z > -6.6 && sz > 0) sz = -Math.abs(sz);
+    if (b.pos.z < -27.4 && sz < 0) sz = Math.abs(sz);
+    const len = Math.hypot(sx, sz) || 1;
+    const slideSpeed = b.speed * (b.boss ? 2.45 : 2.25);
+    b.slideVx = (sx / len) * slideSpeed;
+    b.slideVz = (sz / len) * slideSpeed;
+    b.slideT = b.boss ? 0.56 : 0.48;
+    const d = this.config!.difficulty;
+    const rate = clamp((0.74 + 0.32 * d.botDifficulty) * Math.sqrt(clamp(d.spawnRateMult, 0.5, 1.8)), 0.6, 1.9);
+    b.slideCdUntil = this.clock + (evasive ? rand(2.2, 3.2) : rand(2.0, 3.2)) / rate;
+    // a slide cancels a wind-up, so sliding is also how a hunter dodges your shot
+    b.telegraphUntil = 0;
+    b.burstLeft = 0;
+    b.nextShotAt = Math.max(b.nextShotAt, this.clock + 0.5);
+    b.nextCrouchAt = Math.max(b.nextCrouchAt, this.clock + 0.7);
+    this.fx.spawnRing(this.tmpBurst.set(b.pos.x, 0.05, b.pos.z), 0xbcc8dc, 0.3, 2.1, 0.3);
+  }
+
+  /** Hunter AI: orbit at mid range, crouch for steady bursts, slide to reposition and dodge, fire 3-5 round bursts. */
+  private updateHunterBot(b: BotEntity, dt: number): void {
+    const scale = this.hunterScale(b.wave, b.boss);
+    const px = this.player.pos.x;
+    const pz = this.player.pos.z;
+    const dx = px - b.pos.x;
+    const dz = pz - b.pos.z;
+    const dist = Math.hypot(dx, dz) || 1;
+    const dirx = dx / dist;
+    const dirz = dz / dist;
+    const playerDown = this.isPlayerDowned();
+    const age = this.clock - b.bornAt;
+    const active = age >= 0;
+    const t = this.clock;
+
+    let moving = false;
+    let charging = false;
+    let crouchTarget = 0;
+
+    if (active && b.hp > 0) {
+      // face the player quickly
+      let dy = Math.atan2(dx, dz) - b.yaw;
+      while (dy > Math.PI) dy -= Math.PI * 2;
+      while (dy < -Math.PI) dy += Math.PI * 2;
+      b.yaw += dy * (1 - Math.exp(-12 * dt));
+
+      if (b.slideT > 0) {
+        // --- sliding: fast low dash, cannot shoot ---
+        b.slideT = Math.max(0, b.slideT - dt);
+        const k = clamp(b.slideT / 0.5, 0, 1);
+        b.pos.x += b.slideVx * (0.45 + 0.55 * k) * dt;
+        b.pos.z += b.slideVz * (0.45 + 0.55 * k) * dt;
+        crouchTarget = 0.72;
+        if (b.slideT === 0) b.nextShotAt = Math.max(b.nextShotAt, t + 0.4);
+      } else if (b.jumping) {
+        crouchTarget = 0;
+        moving = true;
+      } else {
+        // --- crouch cycle: drop low for a steadier burst, then pop up and run ---
+        if (t >= b.nextCrouchAt) {
+          b.crouchOn = !b.crouchOn;
+          if (b.crouchOn) b.crouchUntil = t + rand(1.2, 2.1);
+          else b.nextCrouchAt = t + rand(1.0, 2.0);
+        }
+        if (b.crouchOn && t >= b.crouchUntil) {
+          b.crouchOn = false;
+          b.nextCrouchAt = t + rand(1.5, 2.8);
+        }
+
+        // --- orbit the player at mid range ---
+        if (t >= b.nextTurnAt) {
+          b.nextTurnAt = t + rand(0.9, 1.9);
+          if (Math.random() < 0.7) b.strafeDir *= -1;
+        }
+        const near = b.boss ? 5.2 : 5.6;
+        const far = b.boss ? 10.0 : 11.0;
+        let mx = -dirz * b.strafeDir;
+        let mz = dirx * b.strafeDir;
+        if (dist > far) {
+          mx += dirx * 1.15;
+          mz += dirz * 1.15;
+        } else if (dist < near) {
+          mx -= dirx * 1.25;
+          mz -= dirz * 1.25;
+        } else {
+          mx += dirx * 0.14;
+          mz += dirz * 0.14;
+        }
+        // keep inside the combat lane
+        if (b.pos.x > 12.4) mx -= 0.9;
+        if (b.pos.x < -12.4) mx += 0.9;
+        if (b.pos.z > -6.4) mz -= 0.9;
+        if (b.pos.z < -27.4) mz += 0.9;
+        const ml = Math.hypot(mx, mz) || 1;
+        const speed = clamp(scale.speed, 1.2, 6.2) * (b.crouchOn ? 0.28 : 1) * (1 - 0.5 * clamp(b.crouch, 0, 1));
+        b.pos.x += (mx / ml) * speed * dt;
+        b.pos.z += (mz / ml) * speed * dt;
+        moving = speed > 0.3;
+        crouchTarget = b.crouchOn ? 1 : 0;
+
+        // --- slide: regular sideways slide, or a dive toward a far player ---
+        if (t >= b.slideCdUntil && t >= b.bornAt + 0.9) this.startHunterSlide(b, false, dist > 13.5);
+
+        // --- quick hop while strafing ---
+        if (t >= b.nextJumpAt) {
+          b.jumping = true;
+          b.vy = b.boss ? 6.3 : 5.8;
+          b.nextJumpAt = t + rand(3.0, 5.4);
+        }
+      }
+
+      // --- burst fire ---
+      if (b.telegraphUntil > 0) {
+        if (playerDown || this.combat.hp <= 0) {
+          b.telegraphUntil = 0;
+          b.burstLeft = 0;
+          b.nextShotAt = Math.max(b.nextShotAt, t + 1.0);
+        } else if (t >= b.telegraphUntil) {
+          this.fireBotShot(b);
+          charging = b.telegraphUntil > t;
+        } else {
+          charging = true;
+        }
+      } else if (!playerDown && this.combat.hp > 0 && b.slideT <= 0 && t >= b.nextShotAt) {
+        b.burstLeft = b.boss ? (b.wave >= 3 ? 5 : 4) : b.wave >= 10 ? 4 : 3;
+        b.telegraphDur = BOT_TUNING.telegraph * (b.crouchOn ? 1.1 : 0.88) * (b.boss ? 0.9 : 1);
+        b.telegraphUntil = t + b.telegraphDur;
+        b.chargeStart = t;
+        charging = true;
+        audio.botCharge();
+      }
+    }
+
+    // clamp inside the combat lane
+    if (active) {
+      b.pos.x = clamp(b.pos.x, -13.4, 13.4);
+      b.pos.z = clamp(b.pos.z, -28.2, -5.8);
+    }
+
+    // jump physics
+    if (b.jumping) {
+      b.vy -= 19 * dt;
+      b.pos.y += b.vy * dt;
+      if (b.pos.y <= 0) {
+        b.pos.y = 0;
+        b.vy = 0;
+        b.jumping = false;
+      }
+    }
+
+    // crouch + slide pose blends so visuals and hitboxes stay in sync
+    if (!active || b.hp <= 0) crouchTarget = 0;
+    b.crouch += (crouchTarget - b.crouch) * (1 - Math.exp(-16 * dt));
+    if (b.crouch < 0.002) b.crouch = 0;
+    b.slidePose += ((b.slideT > 0 ? 1 : 0) - b.slidePose) * (1 - Math.exp(-20 * dt));
+    if (b.slidePose < 0.002) b.slidePose = 0;
+
+    // ---------- visual sync ----------
+    const v = b.visual;
+    const cr = clamp(b.crouch, 0, 1);
+    const sp = clamp(b.slidePose, 0, 1);
+    // crouch pose offsets only when not sliding (the slide leans the whole body instead)
+    const poseCr = cr * (1 - sp);
+    v.group.visible = active;
+    v.group.position.copy(b.pos);
+    v.group.rotation.set(-0.72 * sp, b.yaw, 0, 'YXZ');
+    b.hitFlash = Math.max(0, b.hitFlash - dt);
+    const k = clamp(age / 0.24, 0, 1);
+    v.group.scale.setScalar((0.6 + 0.4 * easeOutCubic(k) + b.hitFlash * 0.9) * b.build);
+
+    if (moving && !b.jumping) b.walkT += dt * (6.4 + b.speed * 1.9);
+    const sw = moving && !b.jumping ? Math.sin(b.walkT) : 0;
+    let legL = sw * 0.62;
+    let legR = -sw * 0.62;
+    let armL = -sw * 0.42;
+    let armR = sw * 0.42;
+    if (b.jumping) {
+      legL = -0.55;
+      legR = 0.35;
+      armL = -0.9;
+      armR = -0.9;
+    } else if (sp > 0.05) {
+      // feet-first slide: both legs kick forward
+      legL = lerp(legL, -1.25, sp);
+      legR = lerp(legR, -0.85, sp);
+      armL = lerp(armL, -0.5, sp);
+      armR = lerp(armR, -0.4, sp);
+    } else if (poseCr > 0.05) {
+      // crouch: front leg bent forward, back leg braced
+      legL = legL * (1 - poseCr) - 0.95 * poseCr;
+      legR = legR * (1 - poseCr) + 0.5 * poseCr;
+    }
+    if (charging) armR = -1.5;
+    const kk = Math.min(1, dt * 14);
+    v.legL.rotation.x += (legL - v.legL.rotation.x) * kk;
+    v.legR.rotation.x += (legR - v.legR.rotation.x) * kk;
+    v.armL.rotation.x += (armL - v.armL.rotation.x) * kk;
+    v.armR.rotation.x += (armR - v.armR.rotation.x) * kk;
+    const bob = moving && !b.jumping ? Math.abs(Math.cos(b.walkT)) * 0.03 : Math.sin(this.clock * 1.8 + b.seed) * 0.012 * (1 - cr);
+    v.torso.position.y = 1.0 - 0.42 * poseCr + bob;
+    v.torso.rotation.x = 0.24 * poseCr;
+    v.torso.rotation.z = moving && !b.jumping ? Math.sin(b.walkT) * 0.03 : v.torso.rotation.z * (1 - kk);
+    v.head.position.y = 1.62 - 0.58 * poseCr;
+    v.armL.position.y = 1.44 - 0.5 * poseCr;
+    v.armR.position.y = 1.44 - 0.5 * poseCr;
+
+    // charge glow on the blaster muzzle
+    v.charge.visible = charging;
+    if (charging) {
+      const cp = clamp((this.clock - b.chargeStart) / Math.max(0.05, b.telegraphDur), 0, 1);
+      const cs = 0.4 + cp * 0.9;
+      v.charge.scale.set(cs, cs, 1);
+      v.chargeMat.opacity = 0.55 + cp * 0.45;
+    }
+
+    // health bar billboard
+    v.hpGroup.visible = active;
+    v.hpGroup.position.set(b.pos.x, b.pos.y + (2.55 - 0.55 * cr) * b.build, b.pos.z);
+    v.hpGroup.quaternion.copy(this.camera.quaternion);
+    // contact shadow stays on the floor and fades as the bot jumps or slides low
+    b.shadow.visible = active;
+    b.shadow.position.set(b.pos.x, 0.03, b.pos.z);
+    const jumpK = clamp(b.pos.y * 0.25, 0, 0.6);
+    const lowK = 1 + 0.16 * sp;
+    b.shadow.scale.set((1.45 - jumpK * 0.5) * b.build * lowK, (2.25 - jumpK * 0.7) * b.build * lowK, 1);
+    (b.shadow.material as THREE.MeshBasicMaterial).opacity = clamp(0.55 - b.pos.y * 0.18, 0.16, 0.55);
+    this.updateBotHpBar(b, false);
+  }
+
+  private updateBots(dt: number): void {
+    if (this.config?.mode === 'arena') {
+      // pending respawns
+      for (let i = this.pendingBots.length - 1; i >= 0; i--) {
+        if (this.clock >= this.pendingBots[i].at) {
+          this.pendingBots.splice(i, 1);
+          this.spawnBot();
+        }
+      }
+      const desired = this.botsDesired();
+      let guard = 0;
+      while (this.bots.length + this.pendingBots.length < desired && guard++ < 8) {
+        this.spawnBot();
+      }
     }
     for (const b of this.bots) this.updateBot(b, dt);
   }
 
   private updateBot(b: BotEntity, dt: number): void {
+    if (b.variant === 'hunter' || b.variant === 'warden') {
+      this.updateHunterBot(b, dt);
+      return;
+    }
     const d = this.config!.difficulty;
     const px = this.player.pos.x;
     const pz = this.player.pos.z;
@@ -3328,12 +4111,19 @@ export class GameEngine {
     const dir = toPlayer.multiplyScalar(1 / dist);
 
     const diff = d.botDifficulty;
-    const baseChance = b.variant === 'aggressive' ? BOT_TUNING.hitChanceAggressive : BOT_TUNING.hitChanceStrafer;
+    const hunter = b.variant === 'hunter' || b.variant === 'warden';
+    const scale = hunter ? this.hunterScale(b.wave, b.boss) : null;
     const distFactor = clamp(1.25 - dist / 30, 0.4, 1);
     const playerSpeed = Math.hypot(this.player.vel.x, this.player.vel.z);
     const moveFactor = clamp(1 - playerSpeed * 0.09, 0.45, 1);
     const airFactor = this.player.onGround ? 1 : 0.65;
-    const chance = clamp(baseChance * (0.7 + 0.36 * diff) * distFactor * moveFactor * airFactor * (this.lowProfile() ? 0.82 : 1), 0.04, 0.72);
+    let chance: number;
+    if (hunter && scale) {
+      chance = clamp(scale.acc * distFactor * moveFactor * airFactor * (this.lowProfile() ? 0.8 : 1) * (b.slideT > 0 ? 0.8 : 1), 0.05, 0.7);
+    } else {
+      const baseChance = b.variant === 'aggressive' ? BOT_TUNING.hitChanceAggressive : BOT_TUNING.hitChanceStrafer;
+      chance = clamp(baseChance * (0.7 + 0.36 * diff) * distFactor * moveFactor * airFactor * (this.lowProfile() ? 0.82 : 1), 0.04, 0.72);
+    }
     const hit = Math.random() < chance;
 
     let end: THREE.Vector3;
@@ -3347,15 +4137,33 @@ export class GameEngine {
       end.y += rand(-0.4, 1.0);
     }
     const shotDir = this.tmpE.subVectors(end, muzzle).normalize();
-    this.fx.spawnTracerDir(muzzle, shotDir, muzzle.distanceTo(end), 0xffa25e, 0.016, 0.11, 0.9);
-    this.fx.flashLight(muzzle, 0xff8a4d, 22, 0.1);
+    const tracerColor = b.variant === 'warden' ? 0xc28bff : hunter ? 0xff6a4a : 0xffa25e;
+    this.fx.spawnTracerDir(muzzle, shotDir, muzzle.distanceTo(end), tracerColor, hunter ? 0.019 : 0.016, 0.11, 0.9);
+    this.fx.flashLight(muzzle, tracerColor, 22, 0.1);
     audio.botShot();
 
     if (hit) {
-      const baseDamage = b.variant === 'aggressive' ? BOT_TUNING.damageAggressive : BOT_TUNING.damageStrafer;
-      const damage = Math.round(baseDamage * (0.8 + 0.25 * diff));
+      const baseDamage = hunter && scale ? scale.dmg : b.variant === 'aggressive' ? BOT_TUNING.damageAggressive : BOT_TUNING.damageStrafer;
+      const damage = Math.max(1, Math.round(hunter ? baseDamage : baseDamage * (0.8 + 0.25 * diff)));
       this.fx.spawnBurst(end, 0xff7a52, 6, 2.6, 0.035, 0.25, { up: 0.1, grav: 4 });
-      this.damagePlayer(damage);
+      this.damagePlayer(damage, new THREE.Vector3(b.pos.x, b.pos.y + 1.2, b.pos.z));
+    }
+
+    if (hunter) {
+      // Burst chaining: quick follow-up shots inside the burst, then a pause before the next burst.
+      if (b.burstLeft > 1) {
+        b.burstLeft -= 1;
+        const gapInBurst = (b.boss ? 0.12 : 0.15) + rand(0, 0.025);
+        b.telegraphDur = gapInBurst;
+        b.telegraphUntil = this.clock + gapInBurst;
+        b.chargeStart = this.clock - 0.1;
+      } else {
+        b.burstLeft = 0;
+        b.telegraphUntil = 0;
+        const gap = b.boss ? rand(1.9, 2.9) : rand(2.2, 3.3);
+        b.nextShotAt = this.clock + Math.max(1.0, gap / (scale ? scale.rate : 1));
+      }
+      return;
     }
 
     const gap = b.variant === 'aggressive' ? BOT_TUNING.shotGapAggressive : BOT_TUNING.shotGapStrafer;
@@ -3505,6 +4313,16 @@ export class GameEngine {
       assisted: this.usedAuto || this.usedAim || this.settings.autoShoot || (this.config.touch && this.settings.aimAssist !== 'off'),
       quality: this.quality,
     };
+    if (this.usesReserve()) {
+      const wv = this.wave;
+      const upcoming = Math.max(1, wv.index + 1);
+      hud.wave = wv.active ? wv.index : upcoming;
+      hud.waveTotal = wv.active ? wv.total : cfg.mode === 'duel' ? 1 : this.waveEnemyCount(upcoming);
+      hud.waveEnemies = wv.active ? this.bots.length + wv.pending.length : hud.waveTotal;
+      hud.waveBreak = wv.active ? 0 : Math.max(0, wv.breakUntil - this.clock);
+      hud.reserve = this.reserve.mags;
+      hud.reserveMax = this.reserve.max;
+    }
     this.callbacks.onHud(hud);
   }
 
@@ -3521,6 +4339,10 @@ export class GameEngine {
       shots: this.stats.shots,
       accuracy: this.stats.shots ? this.stats.hits / this.stats.shots : 0,
       timeLeft: this.config ? Math.max(0, this.config.duration - this.elapsed) : 0,
+      wave: this.wave.index,
+      waveActive: this.wave.active,
+      pickups: this.pickups.length,
+      reserve: this.reserve.mags,
     };
   }
 }

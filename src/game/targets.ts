@@ -209,7 +209,7 @@ export function createTargetVisual(kind: TargetVisualKind, coreRatio: number): T
 /* Bot visuals                                                         */
 /* ------------------------------------------------------------------ */
 
-export type BotVariant = 'stationary' | 'strafer' | 'aggressive';
+export type BotVariant = 'stationary' | 'strafer' | 'aggressive' | 'hunter' | 'warden';
 
 export interface BotVisual {
   group: THREE.Group;
@@ -233,6 +233,8 @@ const BOT_PALETTES: Record<BotVariant, { body: number; dark: number; accent: num
   stationary: { body: 0x6b7c92, dark: 0x2b3442, accent: 0x66e0ff },
   strafer: { body: 0x6f84ad, dark: 0x2c3547, accent: 0x9ccbff },
   aggressive: { body: 0x9a5548, dark: 0x3a2220, accent: 0xff9466 },
+  hunter: { body: 0x7a2f3c, dark: 0x24141b, accent: 0xff5a4a },
+  warden: { body: 0x3c2d6e, dark: 0x181229, accent: 0xc28bff },
 };
 
 const botMatCache = new Map<string, THREE.MeshStandardMaterial>();
@@ -259,6 +261,90 @@ function bx(w: number, h: number, d: number, mat: THREE.Material, x = 0, y = 0, 
   m.position.set(x, y, z);
   m.rotation.set(rx, ry, rz);
   return m;
+}
+
+/* ------------------------------------------------------------------ */
+/* Pickup visuals (health packs and ammo boxes dropped by hunters)     */
+/* ------------------------------------------------------------------ */
+
+export type PickupKind = 'health' | 'ammo';
+
+export interface PickupVisual {
+  group: THREE.Group;
+  /** Floating item that bobs and spins. */
+  body: THREE.Group;
+  /** Flat ring on the floor that pulses to mark the drop. */
+  ring: THREE.Mesh;
+  glow: THREE.Sprite;
+}
+
+const pickupBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+const pickupRingGeo = new THREE.TorusGeometry(0.52, 0.028, 8, 40);
+const pickupMats = new Map<string, THREE.Material>();
+function pickupMat(key: string, make: () => THREE.Material): THREE.Material {
+  let m = pickupMats.get(key);
+  if (!m) {
+    m = make();
+    pickupMats.set(key, m);
+  }
+  return m;
+}
+
+function pickupMesh(w: number, h: number, d: number, mat: THREE.Material, x = 0, y = 0, z = 0): THREE.Mesh {
+  const m = new THREE.Mesh(pickupBoxGeo, mat);
+  m.scale.set(w, h, d);
+  m.position.set(x, y, z);
+  return m;
+}
+
+export function createPickupVisual(kind: PickupKind): PickupVisual {
+  const group = new THREE.Group();
+  const body = new THREE.Group();
+  const accent = kind === 'health' ? 0x54ff9c : 0xffb545;
+
+  const shell = pickupMat(`shell:${kind}`, () =>
+    kind === 'health'
+      ? new THREE.MeshStandardMaterial({ color: 0xe9efe9, roughness: 0.42, metalness: 0.22, emissive: 0x1c4a2e, emissiveIntensity: 0.5 })
+      : new THREE.MeshStandardMaterial({ color: 0x3a4250, roughness: 0.5, metalness: 0.55, emissive: 0x4a2c08, emissiveIntensity: 0.45 }),
+  );
+  const trim = pickupMat(`trim:${kind}`, () => new THREE.MeshStandardMaterial({ color: 0x161b23, roughness: 0.6, metalness: 0.4 }));
+  const glowM = pickupMat(`glow:${kind}`, () => new THREE.MeshBasicMaterial({ color: accent, toneMapped: false }));
+  const ringM = pickupMat(`ring:${kind}`, () => new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0.9, toneMapped: false, depthWrite: false }));
+
+  if (kind === 'health') {
+    // White case with a bright green cross on every side
+    body.add(pickupMesh(0.46, 0.34, 0.34, shell));
+    body.add(pickupMesh(0.48, 0.08, 0.36, trim, 0, -0.15, 0));
+    body.add(pickupMesh(0.24, 0.085, 0.02, glowM, 0, 0.02, 0.176));
+    body.add(pickupMesh(0.085, 0.24, 0.02, glowM, 0, 0.02, 0.176));
+    body.add(pickupMesh(0.24, 0.085, 0.02, glowM, 0, 0.02, -0.176));
+    body.add(pickupMesh(0.085, 0.24, 0.02, glowM, 0, 0.02, -0.176));
+    body.add(pickupMesh(0.24, 0.02, 0.085, glowM, 0, 0.176, 0));
+    body.add(pickupMesh(0.085, 0.02, 0.24, glowM, 0, 0.176, 0));
+    body.add(pickupMesh(0.2, 0.07, 0.08, trim, 0, 0.2, 0));
+  } else {
+    // Dark ammo can with amber lid, side stripe and three bullet tips
+    body.add(pickupMesh(0.52, 0.3, 0.34, shell));
+    body.add(pickupMesh(0.54, 0.08, 0.36, glowM, 0, 0.16, 0));
+    body.add(pickupMesh(0.54, 0.05, 0.36, trim, 0, -0.12, 0));
+    body.add(pickupMesh(0.26, 0.07, 0.02, glowM, 0, 0.0, 0.176));
+    body.add(pickupMesh(0.1, 0.08, 0.05, trim, 0, 0.24, 0));
+    for (const x of [-0.15, 0, 0.15]) {
+      const b = pickupMesh(0.066, 0.12, 0.066, glowM, x, 0.25, 0);
+      body.add(b);
+    }
+  }
+  body.position.y = 0.55;
+  const glow = glowSprite(accent, 0.5, 1.7);
+  body.add(glow);
+  group.add(body);
+
+  const ring = new THREE.Mesh(pickupRingGeo, ringM);
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.035;
+  ring.renderOrder = 2;
+  group.add(ring);
+  return { group, body, ring, glow };
 }
 
 const hpBgGeo = new THREE.PlaneGeometry(1.3, 0.17);
@@ -295,10 +381,22 @@ export function createBotVisual(variant: BotVariant): BotVisual {
   // shoulder pads
   torso.add(bx(0.22, 0.18, 0.3, dark, 0.39, 0.46, 0));
   torso.add(bx(0.22, 0.18, 0.3, dark, -0.39, 0.46, 0));
-  if (variant === 'aggressive') {
+  const heavy = variant === 'hunter' || variant === 'warden';
+  if (variant === 'aggressive' || heavy) {
     torso.add(bx(0.12, 0.1, 0.4, body, 0.43, 0.55, 0));
     torso.add(bx(0.12, 0.1, 0.4, body, -0.43, 0.55, 0));
     torso.add(bx(0.05, 0.2, 0.34, dark, 0, 0.62, 0));
+  }
+  if (heavy) {
+    // Hunter armour: raised collar, chest plate and glowing shoulder vents
+    torso.add(bx(0.6, 0.1, 0.37, dark, 0, 0.56, 0));
+    torso.add(bx(0.34, 0.2, 0.04, dark, 0, 0.3, 0.2));
+    torso.add(bx(0.1, 0.06, 0.42, visorMat, 0.44, 0.56, 0));
+    torso.add(bx(0.1, 0.06, 0.42, visorMat, -0.44, 0.56, 0));
+    if (variant === 'warden') {
+      torso.add(bx(0.2, 0.34, 0.07, body, 0.3, 0.62, -0.12, 0, 0, -0.28));
+      torso.add(bx(0.2, 0.34, 0.07, body, -0.3, 0.62, -0.12, 0, 0, 0.28));
+    }
   }
   group.add(torso);
 
@@ -316,11 +414,20 @@ export function createBotVisual(variant: BotVariant): BotVisual {
   head.add(visor);
   // brow plate
   head.add(bx(0.34, 0.05, 0.16, dark, 0, 0.35, 0.09));
-  if (variant === 'aggressive') {
+  if (variant === 'aggressive' || heavy) {
     head.add(bx(0.035, 0.16, 0.035, dark, 0.06, 0.5, -0.02, 0.1, 0, -0.2));
     const tip = new THREE.Mesh(new THREE.SphereGeometry(0.032, 8, 8), coreMatB);
     tip.position.set(0.08, 0.58, -0.03);
     head.add(tip);
+  }
+  if (variant === 'warden') {
+    // twin crest blades give the warden a distinct silhouette at range
+    head.add(bx(0.05, 0.24, 0.12, body, 0.2, 0.42, -0.02, 0, 0, -0.38));
+    head.add(bx(0.05, 0.24, 0.12, body, -0.2, 0.42, -0.02, 0, 0, 0.38));
+    head.add(bx(0.38, 0.03, 0.05, visorMat, 0, 0.22, 0.17));
+  }
+  if (variant === 'hunter') {
+    head.add(bx(0.36, 0.05, 0.06, body, 0, 0.14, 0.16));
   }
   if (variant === 'strafer') {
     head.add(bx(0.2, 0.035, 0.05, dark, 0, 0.43, 0.02));

@@ -1,4 +1,4 @@
-export type ModeId = 'volley' | 'precision' | 'tracking' | 'reaction' | 'flick' | 'arena';
+export type ModeId = 'volley' | 'precision' | 'tracking' | 'reaction' | 'flick' | 'arena' | 'gauntlet' | 'duel';
 export type WeaponClass = 'ar' | 'smg' | 'marksman' | 'sniper' | 'cannon';
 export type WeaponId =
   | 'lumen'
@@ -122,6 +122,8 @@ export interface Settings {
   showFps: boolean;
   /** Go straight from the start action to live play with no 3-2-1 countdown. */
   skipCountdown: boolean;
+  /** Right-click toggles aim down sights instead of holding it. */
+  adsToggle: boolean;
   keybinds: Keybinds;
 }
 
@@ -240,6 +242,18 @@ export interface HudState {
   assisted: boolean;
   /** Graphics tier the engine is running right now. */
   quality: QualityLevel;
+  /** Current wave (Gauntlet) or stage (Duel). */
+  wave?: number;
+  /** Enemies left in the current wave, including ones still arriving. */
+  waveEnemies?: number;
+  /** Total enemies in the current wave. */
+  waveTotal?: number;
+  /** Seconds until the next wave starts (0 while a wave is live). */
+  waveBreak?: number;
+  /** Spare magazines left (wave modes only). */
+  reserve?: number;
+  /** Spare magazine capacity (wave modes only). */
+  reserveMax?: number;
 }
 
 export interface SessionResult {
@@ -277,6 +291,8 @@ export interface SessionResult {
   /** True when aim assist (on touch) or auto-shoot was active. */
   assisted: boolean;
   touch: boolean;
+  /** Waves or stages fully cleared in wave modes. */
+  wavesCleared?: number;
 }
 
 export interface ModeRecord {

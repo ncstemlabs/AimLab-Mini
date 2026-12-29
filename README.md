@@ -1,6 +1,6 @@
 # VECTOR — Reflex Training
 
-A browser-based FPS aim trainer built with **React**, **TypeScript** and **Three.js**. Six training modes, 20 weapons across five classes, five difficulty presets plus a custom builder, local progression, unlockable weapon skins, a synthesised Web Audio soundscape, and a full touch control layer for phones and tablets — no backend, no accounts, no installs.
+A browser-based FPS aim trainer built with **React**, **TypeScript** and **Three.js**. Eight modes, 20 weapons across five classes, five difficulty presets plus a custom builder, local progression, unlockable weapon skins, a synthesised Web Audio soundscape, and a full touch control layer for phones and tablets — no backend, no accounts, no installs.
 
 ## Play
 
@@ -19,7 +19,7 @@ npm run preview  # serve the production build on http://localhost:4173
 | --- | --- |
 | Mouse | Aim (pointer lock, raw input when supported) |
 | Left click | Fire |
-| Right click | Aim down sights (Zenith raises a 4× scope) |
+| Right click | Aim down sights (marksman rifles and snipers raise a scope; optional Toggle ADS setting) |
 | `W A S D` | Move |
 | `Space` | Jump |
 | `R` | Reload (not needed in Tracking: unlimited ammo) |
@@ -57,6 +57,18 @@ The **Control scheme** setting (Auto / Touch / Keyboard + Mouse) and **Graphics 
 - **Reaction** — targets appear after random delays; reaction time is measured in milliseconds and premature shots are penalised.
 - **Flick** — a single target appears at a wide angle, expires quickly, and rewards fast, accurate flicks.
 - **Arena** — training bots with stationary, strafing and aggressive behaviours. Bots regenerate health after a short damage-free window, and strafing/aggressive bots charge up and shoot back. You have 100 health; at zero you are downed for a moment, lose your combo and 125 points, then redeploy.
+- **Gauntlet** (150 s) — wave survival against hunter bots that strafe at mid range, crouch for steadier bursts, slide to reposition and juke when hit, and fire 3–4 round bursts after a glowing wind-up. Waves 1–3 send one hunter, waves 4–8 send two, waves 9–12 send three and wave 13 onward sends four. Every wave adds hunter health, speed, accuracy and damage. Fallen hunters drop health packs (+35 health) and ammo boxes (+2 spare mags and an instant mag refill); walk over a drop to collect it. Clearing a wave awards bonus score and a small patch-up. You deploy with 6 spare mags (max 8); each reload spends one, and with an empty reserve reloads still work but take 1.8× longer. You can roam the whole combat lane to grab drops.
+- **Duel** (90 s) — one elite warden per stage. It has more health, a larger frame and 4–5 round bursts, and every stage adds health, speed, damage and accuracy. Each defeated warden drops a health pack and an ammo box. Spare mags work the same as in Gauntlet.
+
+### Scopes
+
+Marksman rifles (Tempo, Cadence, Stanza, Quill) and snipers (Zenith, Meridian, Parallax, Solstice) raise a real scope: the viewmodel and HUD crosshair hide, and a clear glass lens opens in the center of the screen with a duplex reticle, mil ticks and a red center dot. The scene inside the lens is never blocked or tinted — you see exactly what you are aiming at. While scoped there is no spread, bloom or sway: the bullet lands on the red dot at the center of the reticle, which is the same point the HUD crosshair would sit on. Hit markers and the kill ring stay visible in the scope.
+
+### Combat feedback
+
+- A red arc around the center points toward the bot that hit you.
+- Wave and stage announcements appear above the center of the screen.
+- The wave HUD shows the current wave or stage, hunters left and the countdown to the next wave, plus the spare mag count beside the ammo counter.
 
 ## Weapons
 
@@ -64,8 +76,8 @@ The **Control scheme** setting (Auto / Touch / Keyboard + Mouse) and **Graphics 
 
 - **Assault rifles** — Lumen, Torque, Cascade, Relay. Full-auto all-rounders.
 - **SMGs** — Drift, Pulse, Tether, Glint. Fast fire rate, wide spread, quick reloads.
-- **Marksman rifles** — Tempo, Cadence, Stanza, Quill. Semi-auto with heavy hits and precision sights.
-- **Snipers** — Zenith, Meridian, Parallax, Solstice. Scoped, pinpoint accurate, slow bolt cycles.
+- **Marksman rifles** — Tempo, Cadence, Stanza, Quill. Semi-auto with heavy hits and 1.7–2.0× scopes.
+- **Snipers** — Zenith, Meridian, Parallax, Solstice. 2.9–5.0× scopes, pinpoint accurate, slow bolt cycles.
 - **Hand cannons** — Ember, Flint, Sable, Quartz. Huge single shots from a revolving cylinder.
 
 Each weapon has its own fire rate, recoil curve, spread and bloom, reload time, muzzle flash, procedural gunshot, 3D model and viewmodel pose. Four skins per weapon unlock through play at level milestones.
@@ -94,7 +106,7 @@ Every tier gets procedural environment-map reflections (image-based lighting on 
 
 ## Settings
 
-Mouse sensitivity, ADS sensitivity, FOV, control scheme, aim assist, auto-shoot, skip countdown, touch sensitivity, joystick size, button size, button opacity, control layout (right- or left-handed), HUD layout (standard or compact), graphics quality, crosshair colour / length / thickness / gap / centre dot / outline plus three quick presets, hit sounds, screen shake, damage numbers, and four independent volume channels (master, weapons & feedback, UI, ambient).
+Mouse sensitivity, ADS sensitivity, FOV, control scheme, aim assist, auto-shoot, Toggle ADS, skip countdown, touch sensitivity, joystick size, button size, button opacity, control layout (right- or left-handed), HUD layout (standard or compact), graphics quality, crosshair colour / length / thickness / gap / centre dot / outline plus three quick presets, hit sounds, screen shake, damage numbers, and four independent volume channels (master, weapons & feedback, UI, ambient).
 
 Quality-of-life extras: live sensitivity, FOV and master volume sliders in the pause menu; export and import of the whole profile as a JSON backup (Local data card); a Copy summary button and Enter-to-retry on the results screen; the last-used weapon class loadout and keybinds are saved with the profile.
 
@@ -109,8 +121,12 @@ src/
     arena.ts         procedural training facility, light shafts, crates, shadow toggles
     environment.ts   procedural sky + PMREM environment map for reflections
     targets.ts       target + bot visuals and contact shadows
-    weaponModels.ts  per-weapon 3D models, gloved hands, skins, reload animation
-    textures.ts      canvas-generated textures (floor + roughness, screen, shafts, scorch, crate, blobs)
+    weaponModels.ts  weapon factory, viewmodel poses, skins, reload animation
+    weaponKit.ts     shared beveled geometry helpers, merged PartSet, weapon + glove materials
+    weaponParts.ts   rails, sights, scopes, muzzle devices, trigger parts, gloved hands
+    weaponAR.ts / weaponSMG.ts / weaponMarksman.ts / weaponSniper.ts / weaponRevolver.ts
+                     per-class weapon builders (stock, long barrel, extended mag, suppressor variants)
+    textures.ts      canvas-generated textures (floor + roughness, screen, shafts, scorch, crate, blobs, polymer, lens)
     fx.ts            pooled particles, rings, tracers, casings, smoke, decals, muzzle light
     hudfx.ts         DOM feedback layer (crosshair, hitmarkers, scope, toasts)
     audio.ts         Web Audio synthesis (no sample assets)

@@ -80,6 +80,7 @@ export function sanitizeProfile(raw: unknown): Profile {
     base.settings.vibration = typeof s.vibration === 'boolean' ? s.vibration : base.settings.vibration;
     base.settings.showFps = typeof s.showFps === 'boolean' ? s.showFps : base.settings.showFps;
     base.settings.skipCountdown = typeof s.skipCountdown === 'boolean' ? s.skipCountdown : base.settings.skipCountdown;
+    base.settings.adsToggle = typeof s.adsToggle === 'boolean' ? s.adsToggle : base.settings.adsToggle;
     base.settings.touchButtonPos = sanitizeTouchPos(s.touchButtonPos);
     base.settings.keybinds = sanitizeKeybinds(s.keybinds);
     if (isObj(s.crosshair)) {
@@ -96,7 +97,7 @@ export function sanitizeProfile(raw: unknown): Profile {
   // selected
   if (isObj(raw.selected)) {
     const sel = raw.selected;
-    if (sel.mode === 'volley' || sel.mode === 'precision' || sel.mode === 'tracking' || sel.mode === 'reaction' || sel.mode === 'flick' || sel.mode === 'arena') {
+    if (sel.mode === 'volley' || sel.mode === 'precision' || sel.mode === 'tracking' || sel.mode === 'reaction' || sel.mode === 'flick' || sel.mode === 'arena' || sel.mode === 'gauntlet' || sel.mode === 'duel') {
       base.selected.mode = sel.mode;
     }
     if (typeof sel.weapon === 'string' && sel.weapon in WEAPONS) base.selected.weapon = sel.weapon as WeaponId;
